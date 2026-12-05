@@ -1,0 +1,16 @@
+# SpecProxy notes
+
+Running notes, written as the project is built, explained from the ground up with analogies.
+Read in order. Each note says what was built, why, and what to watch out for.
+
+| # | Note | Milestone |
+|---|------|-----------|
+| 01 | [The big picture](01-big-picture.md) | - |
+| 02 | [Pass-through proxy and the ledger](02-passthrough-and-ledger.md) | M1, M2 (already built) |
+| 03 | [Eligibility: who is allowed to run early?](03-eligibility.md) | M3 |
+| 04 | [The cache: the pre-ordered food shelf](04-cache.md) | M3 |
+| 05 | [Wiring it in, and the tests](05-wiring-and-tests.md) | M3 |
+| 06 | [Decisions and open questions](06-decisions.md) | running log |
+
+Roadmap: M3 eligibility+cache (done) -> record real sessions -> M4 shadow mode -> M5 n-gram baseline + replay
+-> result-aware predictor -> M6 live speculation + lossless check -> dashboard -> demo numbers.

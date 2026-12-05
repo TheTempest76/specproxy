@@ -1,6 +1,7 @@
 """MCP proxy: a server facing the client, plus client sessions to each upstream."""
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -14,7 +15,9 @@ from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
+from .cache import SpecCache, make_key
 from .config import Config, UpstreamConfig
+from .eligibility import check_eligible
 from .ledger import Ledger, args_hash
 
 
@@ -68,6 +71,7 @@ class Proxy:
         self.routes: dict[str, Route] = {}
         self._last_response: dict[str, float | None] = {}  # session -> monotonic time of last response_sent
         self._stack = AsyncExitStack()
+        self.cache = SpecCache(cfg.speculation.ttl_seconds)
         self._call_seq = 0
         self.session_id = uuid.uuid4().hex[:8]
 
@@ -130,7 +134,24 @@ class Proxy:
         route = self.routes.get(params.name)
         if route is None:
             raise ValueError(f"Unknown tool: {params.name}")
-        self.ledger.log("upstream_start", sid, call_id=cid, tool=params.name, upstream=route.upstream.cfg.name)
+        up_name = route.upstream.cfg.name
+        key = make_key(up_name, route.original_name, args)
+        eligible = False
+        try:
+            eligible = check_eligible(route.tool, route.original_name, route.upstream.cfg,
+                                      self.cfg.eligibility, args).ok
+            if not eligible:
+                # Hard rule 2: a possibly-mutating call drops the upstream's cache BEFORE it is forwarded.
+                dropped = self.cache.invalidate_upstream(up_name)
+                if dropped:
+                    self.ledger.log("cache_invalidate", sid, call_id=cid, upstream=up_name, dropped=dropped)
+            elif self.cfg.mode == "on":
+                served = await self._serve_from_cache(sid, cid, params.name, key)
+                if served is not None:
+                    return served
+        except Exception:  # noqa: BLE001 - hard rule 5: fail open to normal forwarding
+            pass
+        self.ledger.log("upstream_start", sid, call_id=cid, tool=params.name, upstream=up_name)
         t0 = time.monotonic()
         try:
             res = await route.upstream.client.call_tool(route.original_name, args)
@@ -141,6 +162,24 @@ class Proxy:
         self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
                         ok=not res.is_error, size=_result_size(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
+        self._last_response[sid] = time.monotonic()
+        return res
+
+    async def _serve_from_cache(self, sid, cid, tool, key) -> types.CallToolResult | None:
+        """Hard rule 4: await a matching speculative call (no duplicate upstream call).
+        Returns None (caller forwards normally) if there is none or it failed."""
+        entry = self.cache.get(key)
+        if entry is None:
+            return None
+        t0 = time.monotonic()
+        try:
+            res = await asyncio.shield(entry.future)
+        except Exception:  # noqa: BLE001 - errored speculation: forward normally
+            self.cache.pop(key)
+            return None
+        self.ledger.log("spec_hit", sid, call_id=cid, tool=tool, duration=time.monotonic() - t0,
+                        saved=max(0.0, (entry.done_at or t0) - entry.started))
+        self.ledger.log("response_sent", sid, call_id=cid, tool=tool)
         self._last_response[sid] = time.monotonic()
         return res
 
