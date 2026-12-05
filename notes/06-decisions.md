@@ -23,3 +23,9 @@
   eligible config with the hit tests, so only `mode` differs.
 - Known gap for the speculator milestone: a speculative read launched while a write is still in flight
   could return pre-write data. The speculator must not launch while a non-eligible call is in flight.
+
+## M4/M5
+- Ledgers do not store result text; the n-gram baseline does not need it. Result-aware predictor will need an
+  opt-in, redacted `record_results`. Decide this BEFORE recording real sessions, or they must be re-recorded.
+- Replay excludes ineligible calls from both hits and the oracle ceiling, so the headline % is not flattered.
+- Predictions for tools missing from the session are treated as ineligible in replay (deny by default).

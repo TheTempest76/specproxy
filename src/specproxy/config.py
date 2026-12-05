@@ -21,6 +21,13 @@ class SpeculationConfig(BaseModel):
     lossless_check_rate: float = 0.2
 
 
+class PredictorConfig(BaseModel):
+    kind: Literal["ngram"] = "ngram"
+    order: int = 2
+    k: int = 2                      # candidates considered per step
+    train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
+
+
 class UpstreamConfig(BaseModel):
     name: str
     command: str
@@ -38,6 +45,7 @@ class Config(BaseModel):
     mode: Literal["off", "shadow", "on"] = "off"
     ledger_dir: str = "data"
     speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
+    predictor: PredictorConfig = Field(default_factory=PredictorConfig)
     upstreams: list[UpstreamConfig] = Field(default_factory=list)
     eligibility: EligibilityConfig = Field(default_factory=EligibilityConfig)
 

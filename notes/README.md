@@ -11,6 +11,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 04 | [The cache: the pre-ordered food shelf](04-cache.md) | M3 |
 | 05 | [Wiring it in, and the tests](05-wiring-and-tests.md) | M3 |
 | 06 | [Decisions and open questions](06-decisions.md) | running log |
+| 07 | [Predictor, shadow mode, replay](07-predictor-and-shadow.md) | M4, M5 |
 
-Roadmap: M3 eligibility+cache (done) -> record real sessions -> M4 shadow mode -> M5 n-gram baseline + replay
+Roadmap: M3 eligibility+cache (done) -> M4 shadow mode (done) -> M5 n-gram baseline + replay (done) -> record real sessions
 -> result-aware predictor -> M6 live speculation + lossless check -> dashboard -> demo numbers.

@@ -18,6 +18,9 @@ from mcp.server.stdio import stdio_server
 from .cache import SpecCache, make_key
 from .config import Config, UpstreamConfig
 from .eligibility import check_eligible
+from .ledger import read_ledger
+from .predictor import Call, NGramPredictor
+from .replay import sessions_from_events
 from .ledger import Ledger, args_hash
 
 
@@ -72,6 +75,9 @@ class Proxy:
         self._last_response: dict[str, float | None] = {}  # session -> monotonic time of last response_sent
         self._stack = AsyncExitStack()
         self.cache = SpecCache(cfg.speculation.ttl_seconds)
+        self.predictor = NGramPredictor(cfg.predictor.order)
+        self._history: list[Call] = []
+        self._pending: set[tuple[str, str]] = set()  # eligible predictions awaiting the next real call
         self._call_seq = 0
         self.session_id = uuid.uuid4().hex[:8]
 
@@ -85,6 +91,17 @@ class Proxy:
             await self._stack.enter_async_context(client)
             self.upstreams[ucfg.name] = Upstream(ucfg, client)
         await self.refresh_tools()
+        self._train_predictor()
+
+    def _train_predictor(self) -> None:
+        """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""
+        try:
+            sessions = []
+            for path in self.cfg.predictor.train_ledgers:
+                sessions += [[Call(c.tool, c.args) for c in s] for s in sessions_from_events(read_ledger(path))]
+            self.predictor.train(sessions)
+        except Exception:  # noqa: BLE001
+            pass
 
     async def refresh_tools(self) -> None:
         """(Re)fetch and aggregate every upstream's tool list."""
@@ -114,8 +131,46 @@ class Proxy:
         if self.session_id not in self._last_response:
             self._last_response[self.session_id] = None
             self.ledger.log("session_start", self.session_id, mode=self.cfg.mode,
-                            upstreams=list(self.upstreams))
+                            upstreams=list(self.upstreams), eligible=self._eligibility_map())
         return self.session_id
+
+    def _verdict(self, public: str, args: dict):
+        route = self.routes[public]
+        return check_eligible(route.tool, route.original_name, route.upstream.cfg, self.cfg.eligibility, args)
+
+    def _eligibility_map(self) -> dict[str, bool]:
+        """Per-tool eligibility, recorded so offline replay can apply the same rules."""
+        try:
+            return {name: self._verdict(name, {}).ok for name in self.routes}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _shadow_check(self, sid, cid, tool, key, eligible: bool) -> None:
+        """Shadow/on: was the real call among the eligible predictions made after the last response?"""
+        if self.cfg.mode == "off" or not self._pending:
+            return
+        hit = eligible and key in self._pending
+        self.ledger.log("would_hit" if hit else "would_miss", sid, call_id=cid, tool=tool)
+        self._pending = set()
+
+    def _predict_next(self, sid, args_call: Call) -> None:
+        """After a response: record the call, predict the next ones, log them and what was blocked."""
+        self._history.append(args_call)
+        if self.cfg.mode == "off":
+            return
+        pending, rows = set(), []
+        for cand in self.predictor.predict(self._history, self.cfg.predictor.k):
+            t = cand.call.tool
+            v = self._verdict(t, cand.call.args) if t in self.routes else None
+            rows.append({"tool": t, "args": cand.call.args, "score": round(cand.score, 3),
+                         "eligible": bool(v and v.ok)})
+            if v is not None and v.ok:
+                pending.add(cand.call.key)
+            else:
+                self.ledger.log("spec_blocked", sid, tool=t, reason=v.reason if v else "unknown tool")
+        self._pending = pending
+        if rows:
+            self.ledger.log("prediction", sid, after=args_call.tool, candidates=rows)
 
     # -- handlers ----------------------------------------------------------
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
@@ -145,9 +200,11 @@ class Proxy:
                 dropped = self.cache.invalidate_upstream(up_name)
                 if dropped:
                     self.ledger.log("cache_invalidate", sid, call_id=cid, upstream=up_name, dropped=dropped)
-            elif self.cfg.mode == "on":
+            self._shadow_check(sid, cid, params.name, Call(params.name, args).key, eligible)
+            if eligible and self.cfg.mode == "on":
                 served = await self._serve_from_cache(sid, cid, params.name, key)
                 if served is not None:
+                    self._after_response(sid, params.name, args)
                     return served
         except Exception:  # noqa: BLE001 - hard rule 5: fail open to normal forwarding
             pass
@@ -163,7 +220,14 @@ class Proxy:
                         ok=not res.is_error, size=_result_size(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
         self._last_response[sid] = time.monotonic()
+        self._after_response(sid, params.name, args)
         return res
+
+    def _after_response(self, sid, tool: str, args: dict) -> None:
+        try:
+            self._predict_next(sid, Call(tool, args))
+        except Exception:  # noqa: BLE001 - prediction must never break forwarding
+            pass
 
     async def _serve_from_cache(self, sid, cid, tool, key) -> types.CallToolResult | None:
         """Hard rule 4: await a matching speculative call (no duplicate upstream call).
