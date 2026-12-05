@@ -5,7 +5,7 @@ Each dish is labelled with exactly what was ordered. A waiter takes only an *exa
 
 ## Keys: exact match only (rule 3)
 Key = (upstream, tool, canonical args). Canonical = keys sorted, no whitespace, so `{"b":1,"a":2}` and
-`{"a":2,"b":1}` are the same order but `{"id":1}` and `{"id":"1"}` are **different**.
+`{"a":2,"b":1}` are the same key, but `{"id":1}` and `{"id":"1"}` are **different**.
 No "close enough": a near-miss served as a hit would be a lie to the agent.
 
 ## Entries are *futures*, not results
@@ -13,6 +13,9 @@ An entry is created the instant a speculative call **starts**, holding a promise
 That solves rule 4: if the agent asks for X while X is still cooking, we **wait for the one that's
 cooking**. We do not start a second identical call. *Don't re-cook a dish that's already on the stove.*
 `begin()` returns `None` if the key already exists, so you can't double-launch either.
+
+A served entry is **removed** (single use): a second identical call within the TTL goes upstream, because
+the world may have changed since. Hit = used once; anything else = discarded.
 
 If the speculative call **errored**, the waiter ignores the shelf and orders normally.
 

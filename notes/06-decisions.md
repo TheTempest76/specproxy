@@ -14,3 +14,12 @@
   (Note: today the blocklist beats the allowlist, so an over-blocked read can only be fixed by editing patterns.)
 - Which real MCP servers to record sessions against (GitHub, fetch, search)?
 - Do we need a SIE key before the predictor milestone, or start with n-gram + heuristics?
+
+## Review pass after M3 (bugs found and fixed)
+- `spec_hit.duration` was the wait time; `analyze` needs the **tool time**. Now `duration` = tool time,
+  `saved` = tool time - time actually waited. (Would have silently shrunk the oracle ceiling.)
+- Cache hits were reusable until TTL. Now **single-use**: reuse could serve stale data (not lossless).
+- The shadow-mode test passed vacuously (default blocklist already blocked the tool). It now shares the
+  eligible config with the hit tests, so only `mode` differs.
+- Known gap for the speculator milestone: a speculative read launched while a write is still in flight
+  could return pre-write data. The speculator must not launch while a non-eligible call is in flight.

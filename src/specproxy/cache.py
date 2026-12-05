@@ -44,7 +44,8 @@ class SpecCache:
         return entry
 
     def finish(self, entry: Entry, result: types.CallToolResult | None, error: BaseException | None = None) -> None:
-        """Resolve an entry. Only if it is still registered: an invalidated entry stays discarded."""
+        """Resolve an entry. An entry invalidated while in flight is already unregistered, so no one can
+        find it and its late result is simply dropped."""
         entry.done_at = time.monotonic()
         if entry.future.done():
             return

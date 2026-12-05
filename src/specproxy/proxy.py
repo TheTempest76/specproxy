@@ -177,8 +177,10 @@ class Proxy:
         except Exception:  # noqa: BLE001 - errored speculation: forward normally
             self.cache.pop(key)
             return None
-        self.ledger.log("spec_hit", sid, call_id=cid, tool=tool, duration=time.monotonic() - t0,
-                        saved=max(0.0, (entry.done_at or t0) - entry.started))
+        self.cache.pop(key)  # single use: a repeat call must go upstream, the world may have changed
+        tool_time = (entry.done_at or t0) - entry.started  # what the agent would have waited
+        self.ledger.log("spec_hit", sid, call_id=cid, tool=tool, duration=tool_time,
+                        saved=max(0.0, tool_time - (time.monotonic() - t0)))
         self.ledger.log("response_sent", sid, call_id=cid, tool=tool)
         self._last_response[sid] = time.monotonic()
         return res

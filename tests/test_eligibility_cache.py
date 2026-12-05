@@ -135,6 +135,17 @@ async def test_hit_served_without_second_upstream_call(tmp_path):
     assert len(events(ledger, "spec_hit")) == 1
 
 
+async def test_hit_is_single_use_and_logs_tool_time(tmp_path):
+    async with running_proxy(tmp_path, on_cfg(tmp_path)) as (client, proxy, ledger):
+        await _speculate(proxy, "get_item", {"id": "item-2"})
+        await client.call_tool("get_item", {"id": "item-2"})
+        await client.call_tool("get_item", {"id": "item-2"})  # repeat must go upstream
+    assert len(upstream_calls(tmp_path)) == 2
+    hit = events(ledger, "spec_hit")[0]
+    assert hit["duration"] >= 0.4  # the original tool time (fake sleeps 0.5s), what analyze needs
+    assert 0 <= hit["saved"] <= hit["duration"]
+
+
 async def test_real_call_awaits_inflight_spec(tmp_path):
     cfg = on_cfg(tmp_path)
     async with running_proxy(tmp_path, cfg) as (client, proxy, ledger):
@@ -156,7 +167,7 @@ async def test_errored_spec_falls_back_to_forwarding(tmp_path):
 
 
 async def test_cache_never_served_outside_on_mode(tmp_path):
-    cfg = Config(mode="shadow", upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
+    cfg = on_cfg(tmp_path, "shadow")  # same eligible config as the hit tests, only the mode differs
     async with running_proxy(tmp_path, cfg) as (client, proxy, ledger):
         await _speculate(proxy, "get_item", {"id": "item-1"})
         await client.call_tool("get_item", {"id": "item-1"})
