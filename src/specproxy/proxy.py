@@ -1,0 +1,167 @@
+"""MCP proxy: a server facing the client, plus client sessions to each upstream."""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import mcp_types as types
+from mcp import Client, StdioServerParameters
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+
+from .config import Config, UpstreamConfig
+from .ledger import Ledger, args_hash
+
+
+@dataclass
+class Upstream:
+    """A connected upstream MCP server."""
+    cfg: UpstreamConfig
+    client: Client
+
+
+@dataclass
+class Route:
+    """Where a public (client-facing) tool name goes."""
+    upstream: Upstream
+    original_name: str
+    tool: types.Tool  # as exposed to the client (public name)
+
+
+def build_routes(tools_by_upstream: dict[str, list[types.Tool]]) -> dict[str, tuple[str, str, types.Tool]]:
+    """Aggregate tools: keep names unless they collide, then prefix ``<upstream>__``.
+
+    Returns ``public_name -> (upstream_name, original_name, tool_with_public_name)``.
+    Description, input_schema and annotations are preserved unchanged.
+    """
+    counts: dict[str, int] = {}
+    for tools in tools_by_upstream.values():
+        for t in tools:
+            counts[t.name] = counts.get(t.name, 0) + 1
+    out: dict[str, tuple[str, str, types.Tool]] = {}
+    for up, tools in tools_by_upstream.items():
+        for t in tools:
+            public = f"{up}__{t.name}" if counts[t.name] > 1 else t.name
+            out[public] = (up, t.name, t if public == t.name else t.model_copy(update={"name": public}))
+    return out
+
+
+def _result_size(res: types.CallToolResult) -> int:
+    try:
+        return len(json.dumps(res.model_dump(mode="json", by_alias=True)))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+class Proxy:
+    """Routes client calls to upstreams, logging everything to the ledger."""
+
+    def __init__(self, cfg: Config, ledger: Ledger) -> None:
+        self.cfg = cfg
+        self.ledger = ledger
+        self.upstreams: dict[str, Upstream] = {}
+        self.routes: dict[str, Route] = {}
+        self._last_response: dict[str, float | None] = {}  # session -> monotonic time of last response_sent
+        self._stack = AsyncExitStack()
+        self._call_seq = 0
+        self.session_id = uuid.uuid4().hex[:8]
+
+    # -- lifecycle ---------------------------------------------------------
+    async def start(self) -> None:
+        """Connect to every upstream and aggregate their tool lists."""
+        for ucfg in self.cfg.upstreams:
+            params = StdioServerParameters(command=ucfg.command, args=ucfg.args, env=ucfg.env or None)
+            # cache=None: the SDK's own response cache must never serve stale data (lossless).
+            client = Client(params, cache=None)
+            await self._stack.enter_async_context(client)
+            self.upstreams[ucfg.name] = Upstream(ucfg, client)
+        await self.refresh_tools()
+
+    async def refresh_tools(self) -> None:
+        """(Re)fetch and aggregate every upstream's tool list."""
+        by_up: dict[str, list[types.Tool]] = {}
+        for name, up in self.upstreams.items():
+            tools: list[types.Tool] = []
+            cursor = None
+            while True:
+                page = await up.client.list_tools(cursor=cursor)
+                tools += page.tools
+                cursor = page.next_cursor
+                if not cursor:
+                    break
+            by_up[name] = tools
+        self.routes = {public: Route(self.upstreams[upn], orig, tool)
+                       for public, (upn, orig, tool) in build_routes(by_up).items()}
+
+    async def close(self) -> None:
+        await self._stack.aclose()
+        self.ledger.close()
+
+    # -- session bookkeeping ----------------------------------------------
+    def _session_id(self, ctx) -> str:
+        """One session per proxy run. Over stdio a process serves exactly one client, and SDK 2.x
+        rebuilds session/connection objects per request in its modern protocol era, so there is
+        no stable per-connection identity to key on."""
+        if self.session_id not in self._last_response:
+            self._last_response[self.session_id] = None
+            self.ledger.log("session_start", self.session_id, mode=self.cfg.mode,
+                            upstreams=list(self.upstreams))
+        return self.session_id
+
+    # -- handlers ----------------------------------------------------------
+    async def list_tools(self, ctx, params) -> types.ListToolsResult:
+        self._session_id(ctx)
+        return types.ListToolsResult(tools=[r.tool for r in self.routes.values()])
+
+    async def call_tool(self, ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+        sid = self._session_id(ctx)
+        last = self._last_response.get(sid)
+        gap = None if last is None else time.monotonic() - last
+        args = params.arguments or {}
+        self._call_seq += 1
+        cid = self._call_seq
+        self.ledger.log("request_received", sid, call_id=cid, tool=params.name, args=args,
+                        args_hash=args_hash(args), think_gap=gap)
+        route = self.routes.get(params.name)
+        if route is None:
+            raise ValueError(f"Unknown tool: {params.name}")
+        self.ledger.log("upstream_start", sid, call_id=cid, tool=params.name, upstream=route.upstream.cfg.name)
+        t0 = time.monotonic()
+        try:
+            res = await route.upstream.client.call_tool(route.original_name, args)
+        except Exception as e:
+            self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
+                            ok=False, error=type(e).__name__, size=0)
+            raise
+        self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
+                        ok=not res.is_error, size=_result_size(res))
+        self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
+        self._last_response[sid] = time.monotonic()
+        return res
+
+    def build_server(self) -> Server:
+        """The client-facing low-level MCP server."""
+        return Server("specproxy", on_list_tools=self.list_tools, on_call_tool=self.call_tool)
+
+
+def new_ledger_path(cfg: Config) -> Path:
+    """Default per-run ledger path."""
+    return Path(cfg.ledger_dir) / f"ledger-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
+
+
+async def serve_stdio(cfg: Config, ledger_path: str | Path | None = None) -> None:
+    """Run the proxy over stdio until the client disconnects."""
+    ledger = Ledger(ledger_path or new_ledger_path(cfg), cfg.secret_values())
+    proxy = Proxy(cfg, ledger)
+    try:
+        await proxy.start()
+        server = proxy.build_server()
+        async with stdio_server() as (r, w):
+            await server.run(r, w, server.create_initialization_options())
+    finally:
+        await proxy.close()

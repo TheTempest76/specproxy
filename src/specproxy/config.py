@@ -1,0 +1,68 @@
+"""YAML configuration for SpecProxy (pydantic models + env-var interpolation)."""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+_ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+DEFAULT_BLOCKLIST = ["create", "update", "delete", "merge", "push", "write", "send",
+                     "comment", "add_", "remove", "close"]
+
+
+class SpeculationConfig(BaseModel):
+    max_parallel: int = 2
+    ttl_seconds: float = 30
+    lossless_check_rate: float = 0.2
+
+
+class UpstreamConfig(BaseModel):
+    name: str
+    command: str
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    trusted: bool = False
+
+
+class EligibilityConfig(BaseModel):
+    blocklist_patterns: list[str] = Field(default_factory=lambda: list(DEFAULT_BLOCKLIST))
+    allowlist_tools: list[str] = Field(default_factory=list)
+
+
+class Config(BaseModel):
+    mode: Literal["off", "shadow", "on"] = "off"
+    ledger_dir: str = "data"
+    speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
+    upstreams: list[UpstreamConfig] = Field(default_factory=list)
+    eligibility: EligibilityConfig = Field(default_factory=EligibilityConfig)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _yaml_bool_mode(cls, v):
+        # YAML 1.1 parses unquoted `off`/`on` as booleans.
+        return {False: "off", True: "on"}.get(v, v) if isinstance(v, bool) else v
+
+    def secret_values(self) -> list[str]:
+        """Interpolated upstream env values; the ledger redacts these verbatim."""
+        return [v for u in self.upstreams for v in u.env.values() if v]
+
+
+def _interpolate(value):
+    if isinstance(value, str):
+        return _ENV_RE.sub(lambda m: os.environ.get(m.group(1), ""), value)
+    if isinstance(value, dict):
+        return {k: _interpolate(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_interpolate(v) for v in value]
+    return value
+
+
+def load_config(path: str | Path) -> Config:
+    """Load a YAML config, interpolating ``${VAR}`` from the environment."""
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return Config.model_validate(_interpolate(raw))
