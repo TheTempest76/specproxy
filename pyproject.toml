@@ -1,0 +1,22 @@
+[project]
+name = "specproxy"
+version = "0.1.0"
+description = "Speculative tool execution proxy for MCP agents"
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.0", "pydantic>=2", "pyyaml", "rich"]
+
+[project.scripts]
+specproxy = "specproxy.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio"]
+
+[build-system]
+requires = ["uv_build>=0.12.8,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["tests"]
+testpaths = ["tests"]

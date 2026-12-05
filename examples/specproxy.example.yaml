@@ -1,0 +1,19 @@
+mode: off            # off | shadow | on
+ledger_dir: data     # git-ignored; one JSONL file per proxy run
+speculation:
+  max_parallel: 2
+  ttl_seconds: 30
+  lossless_check_rate: 0.2
+upstreams:
+  - name: github
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}   # interpolated, never logged
+    trusted: true
+  - name: fetch
+    command: uvx
+    args: ["mcp-server-fetch"]
+    trusted: true
+eligibility:
+  blocklist_patterns: ["create", "update", "delete", "merge", "push", "write", "send", "comment", "add_", "remove", "close"]
+  allowlist_tools: []

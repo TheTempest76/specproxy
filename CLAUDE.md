@@ -1,0 +1,40 @@
+# SpecProxy
+
+MCP proxy between an MCP client and upstream MCP servers. Forwards every call unchanged; during the
+agent's "think gap" it predicts the next read-only calls, runs them early, caches results.
+Hit -> instant result. Miss -> discarded. Core guarantee: **lossless** (agent never sees a result it
+wouldn't have gotten itself; nothing with side effects runs speculatively).
+
+## Stack / commands
+Python 3.11, uv. `uv run pytest -q` (tests spawn real stdio subprocesses; ~20s). `uv run specproxy serve|analyze|replay|dash`.
+MCP SDK is **mcp 2.3.0** (not v1!): `from mcp import Client, StdioServerParameters`; `mcp_types` for models
+(snake_case: `read_only_hint`, `input_schema`, `is_error`); low-level `mcp.server.Server(name, on_list_tools=, on_call_tool=)`
+with handlers `(ctx, params)`; `mcp.server.mcpserver.MCPServer` for the fake server; `mcp.server.stdio.stdio_server`.
+Upstream `Client(..., cache=None)` always: the SDK's own response cache would break losslessness.
+ServerSession/connection objects are rebuilt per request in the SDK's modern era -> session id is per proxy run.
+YAML 1.1 parses unquoted `off`/`on` as bools; config.py coerces.
+
+## Hard rules
+1. Deny by default. Speculatable only if: not blocklisted (tool name + description) AND (allowlisted OR
+   upstream `trusted` with `readOnlyHint: true` and not `destructiveHint`) AND SIE classifier agrees (hook, default agree).
+2. Any non-eligible call invalidates the whole cache for that upstream BEFORE being forwarded.
+3. Cache hit requires exact match of canonicalised args (sorted keys, normalised JSON). No fuzzy matching.
+4. Spec call in flight when real call arrives -> await it (no duplicate upstream call). If it errored, forward normally.
+5. Fail open: any exception in prediction/cache/speculation falls back to normal forwarding.
+6. Never log secrets (redact env values, tokens, Authorization-like strings). Ledger/data dirs are git-ignored.
+7. Tool list aggregated across upstreams; original names unless collision, then `<upstream>__name`. Preserve description/inputSchema/annotations.
+
+## Modes
+`off` pass-through + logging (dataset recording) | `shadow` predict+log would-hit/miss, never execute/serve | `on` full.
+
+## Ledger (JSONL, `t` monotonic + `wall`, `session`, `call_id`)
+session_start, request_received(tool,args,args_hash,think_gap), upstream_start, upstream_end(duration,ok,size), response_sent,
+prediction, spec_launch, spec_done, spec_hit(duration,saved), spec_miss, spec_discard(duration), spec_blocked(reason),
+cache_invalidate, lossless_check(match). Oracle ceiling = sum over calls of min(think_gap, tool_duration).
+
+## SIE
+SIE (Superlinked) is NOT wired. `sie_client.py` is an abstract interface + `StubSIEClient` (local heuristics). Do not invent the SIE API;
+the real client goes where marked once docs + key are provided.
+
+## Style
+Small typed modules, docstrings on public functions, no speculative abstractions, no unrequested features.
