@@ -34,6 +34,12 @@ class SIEConfig(BaseModel):
     endpoint: str = ""    # filled in once the SIE docs say what it is
 
 
+class RecordingConfig(BaseModel):
+    """What goes into the ledger beyond timings. Results are needed by the result-aware predictor."""
+    record_results: bool = False
+    max_result_chars: int = 20000   # per call; longer results are truncated (and marked so)
+
+
 class UpstreamConfig(BaseModel):
     name: str
     command: str
@@ -53,6 +59,7 @@ class Config(BaseModel):
     speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
     predictor: PredictorConfig = Field(default_factory=PredictorConfig)
     sie: SIEConfig = Field(default_factory=SIEConfig)
+    recording: RecordingConfig = Field(default_factory=RecordingConfig)
     upstreams: list[UpstreamConfig] = Field(default_factory=list)
     eligibility: EligibilityConfig = Field(default_factory=EligibilityConfig)
 

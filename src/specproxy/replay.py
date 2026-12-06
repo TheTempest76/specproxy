@@ -20,6 +20,7 @@ class RecordedCall:
     gap: float | None
     duration: float | None
     eligible: bool
+    result: str | None = None   # present when the ledger was recorded with record_results
 
     @property
     def call(self) -> Call:
@@ -59,15 +60,18 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
             elig[sid] = e.get("eligible") or {}
         elif e["event"] == "request_received":
             raw.setdefault(sid, {})[e["call_id"]] = {"tool": e["tool"], "args": e.get("args") or {},
-                                                      "gap": e.get("think_gap"), "duration": None}
+                                                      "gap": e.get("think_gap"), "duration": None,
+                                                      "result": None}
         elif e["event"] in ("upstream_end", "spec_hit") and e.get("call_id") in raw.get(sid, {}):
             c = raw[sid][e["call_id"]]
             if c["duration"] is None:
                 c["duration"] = e.get("duration")
+                c["result"] = e.get("result")
     out = []
     for sid, calls in raw.items():
         emap = elig.get(sid, {})
-        out.append([RecordedCall(c["tool"], c["args"], c["gap"], c["duration"], emap.get(c["tool"], True))
+        out.append([RecordedCall(c["tool"], c["args"], c["gap"], c["duration"], emap.get(c["tool"], True),
+                                 c["result"])
                     for _, c in sorted(calls.items())])
     return out
 

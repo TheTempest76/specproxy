@@ -91,3 +91,27 @@ async def test_shadow_blocks_ineligible_prediction(tmp_path):
     assert blocked and all("blocklist" in b["reason"] or "readOnly" in b["reason"] for b in blocked)
     assert all(c["eligible"] is False for p in events(ledger, "prediction") for c in p["candidates"]
                if c["tool"] == "delete_everything")
+
+
+# -- record_results ----------------------------------------------------------------
+async def test_results_recorded_redacted_truncated_and_replayable(tmp_path):
+    from specproxy.config import RecordingConfig
+    from specproxy.replay import sessions_from_events
+    from specproxy.ledger import read_ledger
+    cfg = Config(recording=RecordingConfig(record_results=True, max_result_chars=40),
+                 upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
+    async with running_proxy(tmp_path, cfg) as (client, _, ledger):
+        await client.call_tool("list_items", {})
+        await client.call_tool("search", {"q": "ghp_abcdefghijklmnopqrstuvwxyz0123"})
+    ends = events(ledger, "upstream_end")
+    assert ends[0]["result"].startswith('["item-1"') and ends[0]["result_truncated"] is True
+    assert len(ends[0]["result"]) == 40
+    assert "ghp_" not in ends[1]["result"] and "[REDACTED]" in ends[1]["result"]  # token in a URL
+    calls = sessions_from_events(read_ledger(ledger))[0]
+    assert calls[0].result == ends[0]["result"]
+
+
+async def test_results_not_recorded_by_default(tmp_path):
+    async with running_proxy(tmp_path) as (client, _, ledger):
+        await client.call_tool("list_items", {})
+    assert "result" not in events(ledger, "upstream_end")[0]

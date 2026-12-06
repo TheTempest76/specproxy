@@ -58,6 +58,17 @@ def build_routes(tools_by_upstream: dict[str, list[types.Tool]]) -> dict[str, tu
     return out
 
 
+def result_text(res: types.CallToolResult) -> str:
+    """Text of a result for the ledger: text blocks, else structured content, else block types.
+    Unredacted: callers must redact before storing or truncating."""
+    parts = [b.text for b in res.content if isinstance(b, types.TextContent)]
+    if not parts and res.structured_content is not None:
+        parts = [json.dumps(res.structured_content, sort_keys=True, default=str)]
+    if not parts:
+        parts = [f"<{b.type}>" for b in res.content]
+    return "\n".join(parts)
+
+
 def _result_size(res: types.CallToolResult) -> int:
     try:
         return len(json.dumps(res.model_dump(mode="json", by_alias=True)))
@@ -219,11 +230,24 @@ class Proxy:
                             ok=False, error=type(e).__name__, size=0)
             raise
         self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
-                        ok=not res.is_error, size=_result_size(res))
+                        ok=not res.is_error, size=_result_size(res), **self._result_fields(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
         self._last_response[sid] = time.monotonic()
         self._after_response(sid, params.name, args)
         return res
+
+    def _result_fields(self, res: types.CallToolResult) -> dict:
+        """``result``/``result_truncated`` ledger fields when recording is on; never raises."""
+        rec = self.cfg.recording
+        if not rec.record_results:
+            return {}
+        try:
+            # Redact BEFORE truncating: a cut can shorten a token below what the patterns recognise.
+            text = self.ledger.redact.text(result_text(res))
+            text, cut = (text[:rec.max_result_chars], True) if len(text) > rec.max_result_chars else (text, False)
+            return {"result": text, "result_truncated": cut}
+        except Exception:  # noqa: BLE001 - logging must not break forwarding
+            return {}
 
     def _after_response(self, sid, tool: str, args: dict) -> None:
         try:
@@ -246,7 +270,7 @@ class Proxy:
         self.cache.pop(key)  # single use: a repeat call must go upstream, the world may have changed
         tool_time = (entry.done_at or t0) - entry.started  # what the agent would have waited
         self.ledger.log("spec_hit", sid, call_id=cid, tool=tool, duration=tool_time,
-                        saved=max(0.0, tool_time - (time.monotonic() - t0)))
+                        saved=max(0.0, tool_time - (time.monotonic() - t0)), **self._result_fields(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=tool)
         self._last_response[sid] = time.monotonic()
         return res
