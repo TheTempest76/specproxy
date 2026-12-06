@@ -196,3 +196,24 @@ def test_stub_sie_vetoes_mutating_names_only():
 def test_sie_key_is_redacted():
     from specproxy.config import SIEConfig
     assert "sk-secret-123" in Config(sie=SIEConfig(api_key="sk-secret-123")).secret_values()
+
+
+# -- SIE classifier ------------------------------------------------------------------
+def test_superlinked_classifier_uses_cached_scores_and_threshold():
+    from specproxy.config import SIEConfig
+    from specproxy.sie_client import SuperlinkedSIEClient
+    sie = SuperlinkedSIEClient(SIEConfig(api_key="k", read_threshold=0.8))
+    sie._read_scores = {"get_issue": 0.99, "mark_all_read": 0.6}
+    assert sie.classify_read_only(tool("get_issue"), {})
+    assert not sie.classify_read_only(tool("mark_all_read"), {})       # unsure -> veto
+    assert sie.classify_read_only(tool("unscored_tool"), {})           # not scored yet -> heuristics decide
+    sie._read_scores["set_labels"] = 0.99
+    assert not sie.classify_read_only(tool("set_labels"), {})          # heuristic veto still wins
+
+
+def test_classifier_eval_counts_false_safe_as_writes_let_through():
+    from specproxy.classifier_eval import score_tools, truth_read_only
+    tools = [tool("get_a", read_only=True), tool("write_b", read_only=False, destructive=True), tool("plain")]
+    assert truth_read_only(tools[2]) is None  # unannotated: no ground truth, skipped
+    [s] = score_tools(tools, {"x": {"get_a": True, "write_b": True, "plain": True}})
+    assert (s.total, s.correct, s.false_safe, s.false_unsafe) == (2, 1, ["write_b"], [])

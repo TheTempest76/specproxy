@@ -136,6 +136,10 @@ class Proxy:
             by_up[name] = tools
         self.routes = {public: Route(self.upstreams[upn], orig, tool)
                        for public, (upn, orig, tool) in build_routes(by_up).items()}
+        try:
+            self.sie.prime([r.tool for r in self.routes.values()])
+        except Exception:  # noqa: BLE001 - fail open
+            pass
 
     async def close(self) -> None:
         await self._stack.aclose()

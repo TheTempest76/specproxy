@@ -15,6 +15,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 08 | [The SIE seam (Superlinked)](08-sie-seam.md) | SIE stub |
 | 09 | [Recording real sessions + SIE docs](09-recording-and-sie-docs.md) | record_results |
 | 10 | [Result-aware predictor + real SIE client](10-result-predictor-and-real-sie.md) | SIE client |
+| 11 | [Read-only classifier, scored vs GitHub](11-safety-classifier.md) | SIE classifier |
 
 Roadmap: M3 eligibility+cache (done) -> M4 shadow mode (done) -> M5 n-gram baseline + replay (done) -> record_results + SIE client + result-aware predictor (done) -> record real sessions -> M6 live speculation
 -> result-aware predictor -> M6 live speculation + lossless check -> dashboard -> demo numbers.

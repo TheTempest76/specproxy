@@ -24,6 +24,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
     r.add_argument("--sie", metavar="CONFIG", default=None,
                    help="rerank with SIE using this config's sie: section (sends redacted results to SIE)")
+    e = sub.add_parser("eval-classifier", help="score read-only classifiers against upstream tool annotations")
+    e.add_argument("-c", "--config", default="specproxy.yaml")
+    e.add_argument("--model", action="append", default=None, help="SIE zero-shot model (repeatable)")
     args = p.parse_args(argv)
 
     if args.cmd == "serve":
@@ -32,6 +35,10 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "analyze":
         from .analysis import print_report
         print_report(args.ledger)
+    elif args.cmd == "eval-classifier":
+        from .classifier_eval import evaluate
+        cfg = load_config(args.config)
+        anyio.run(evaluate, cfg, args.model or [cfg.sie.classifier_model])
     elif args.cmd == "replay":
         from .replay import print_replay
         sie = None

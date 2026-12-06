@@ -35,6 +35,8 @@ class SIEConfig(BaseModel):
     endpoint: str = ""    # empty = SIE Serverless (https://api.superlinked.com); or a self-hosted URL
     timeout_s: float = 2.0   # the speculation window is seconds; a slower answer is no answer
     rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"   # verified on SIE Serverless, ~0.4s warm
+    classifier_model: str = "MoritzLaurer/deberta-v3-large-zeroshot-v2.0"  # zero-shot, ~0.4s per batch
+    read_threshold: float = 0.8   # veto unless the classifier is at least this sure a tool only reads
 
 
 class RecordingConfig(BaseModel):

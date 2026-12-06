@@ -34,8 +34,8 @@ cache_invalidate, lossless_check(match). Oracle ceiling = sum over calls of min(
 
 ## SIE
 SIE = Superlinked Inference Engine (`sie-sdk`, key in env `SIE_API_KEY`). `sie_client.py`: abstract `SIEClient`, `StubSIEClient`
-(local heuristics), `SuperlinkedSIEClient` (used when a key/endpoint is set). Only `client.score` (rerank) is used, with a hard time
-budget and `wait_for_capacity=False`; classification stays heuristic. Everything fails open to "no opinion". Docs: https://superlinked.com/docs
+(local heuristics), `SuperlinkedSIEClient` (used when a key/endpoint is set). Uses `client.score` (rerank, 2s budget, `wait_for_capacity=False`) and
+`client.extract` zero-shot (DeBERTa) for read-only classification: primed in the background per tool list, veto-only. Everything fails open to "no opinion". Docs: https://superlinked.com/docs
 
 ## Style
 Small typed modules, docstrings on public functions, no speculative abstractions, no unrequested features.

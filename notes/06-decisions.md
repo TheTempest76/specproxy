@@ -35,6 +35,13 @@
 - Args extracted with regex, not SIE's GLiNER extractor: issue numbers/URLs are structured; regex is exact and works on truncated JSON.
 - Prediction runs in a background task; stale predictions are dropped (`prediction_late`), never applied to the wrong step.
 
+## SIE classifier (2026-12-06)
+- DeBERTa zero-shot (not gliclass) for read-only classification: measured 0 writes let through and 1 read blocked on
+  94 GitHub tools; gliclass blocked 36 reads. Threshold 0.8.
+- Classify once per tool list in the background, cache by name; request path never waits on SIE.
+- Keep the rules even though the model alone is more accurate: free, instant, independent of SIE being up.
+- Pitch deck drafted as a Slides artifact (https://claude.ai/artifact/DpKST8XPjGA4rCjn9FUbVt); replay numbers are placeholders.
+
 ## M4/M5
 - Ledgers do not store result text; the n-gram baseline does not need it. Result-aware predictor will need an
   opt-in, redacted `record_results`. Decide this BEFORE recording real sessions, or they must be re-recorded.
