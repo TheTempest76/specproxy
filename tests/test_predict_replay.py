@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from specproxy.config import Config, EligibilityConfig, PredictorConfig
@@ -66,7 +68,9 @@ async def test_shadow_mode_logs_predictions_and_never_serves(tmp_path):
                  upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
     async with running_proxy(tmp_path, cfg) as (client, _, ledger):
         await client.call_tool("list_items", {})
+        await asyncio.sleep(0.3)  # the agent's think gap: prediction runs in the background meanwhile
         await client.call_tool("get_item", {"id": "item-1"})   # predicted -> would_hit
+        await asyncio.sleep(0.3)
         await client.call_tool("get_item", {"id": "item-4"})   # not predicted -> would_miss
     names = [e["event"] for e in events(ledger)]
     assert "would_hit" in names and "would_miss" in names
@@ -87,6 +91,7 @@ async def test_shadow_blocks_ineligible_prediction(tmp_path):
                  upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
     async with running_proxy(tmp_path, cfg) as (client, _, ledger):
         await client.call_tool("search", {"q": "x"})  # context unseen -> falls back to global frequency
+        await asyncio.sleep(0.3)
     blocked = events(ledger, "spec_blocked")
     assert blocked and all("blocklist" in b["reason"] or "readOnly" in b["reason"] for b in blocked)
     assert all(c["eligible"] is False for p in events(ledger, "prediction") for c in p["candidates"]
@@ -115,3 +120,67 @@ async def test_results_not_recorded_by_default(tmp_path):
     async with running_proxy(tmp_path) as (client, _, ledger):
         await client.call_tool("list_items", {})
     assert "result" not in events(ledger, "upstream_end")[0]
+
+
+# -- result-aware predictor ----------------------------------------------------------
+from specproxy.predictor import ResultAwarePredictor, extract_values, find_sources  # noqa: E402
+from specproxy.replay import result_replay  # noqa: E402
+from specproxy.sie_client import SIEClient  # noqa: E402
+
+
+def issues_json(*nums):
+    return "[" + ", ".join(f'{{"number": {n}, "html_url": "https://github.com/o/r/issues/{n}"}}' for n in nums) + "]"
+
+
+def test_sources_and_extraction_work_on_truncated_json():
+    r = issues_json(12, 11, 10)[:-30]  # truncated mid-object, like a capped ledger result
+    assert find_sources(r, 12) == {"json:number"}
+    assert find_sources(r, "12") == {"json:number"}          # string arg, numeric field
+    assert extract_values(r, "json:number") == [12, 11, 10]
+    assert extract_values(r, "url")[0] == "https://github.com/o/r/issues/12"
+
+
+def triage_session(nums):
+    lst = Call("list_issues", {"owner": "o", "repo": "r"}, issues_json(*nums))
+    return [lst] + [Call("get_issue", {"owner": "o", "repo": "r", "issue_number": n}, "{}") for n in nums[:2]]
+
+
+def test_result_aware_fills_args_from_last_result():
+    p = ResultAwarePredictor()
+    p.train([triage_session([5, 4]), triage_session([9, 8])])
+    hist = [Call("list_issues", {"owner": "x", "repo": "y"}, issues_json(77, 76, 75))]
+    top = p.predict(hist, 2)
+    assert [c.call.args for c in top] == [{"owner": "x", "repo": "y", "issue_number": 77},
+                                         {"owner": "x", "repo": "y", "issue_number": 76}]
+
+
+def test_result_aware_beats_ngram_on_replay():
+    sessions = [[RecordedCall(c.tool, c.args, 1.0, 1.0, True, c.result) for c in triage_session(n)]
+                for n in ([5, 4], [9, 8], [3, 2], [7, 6])]
+    assert ngram_replay(sessions, k=2).hits == 0       # never seen these issue numbers
+    assert result_replay(sessions, k=2).hits == len(sessions)  # list -> first get_issue, every time
+
+
+class FlipSIE(SIEClient):
+    name = "flip"
+
+    def classify_read_only(self, tool, args):
+        return True
+
+    def rerank(self, query, docs):
+        return list(range(len(docs)))  # prefers the last doc
+
+
+class DeadSIE(FlipSIE):
+    def rerank(self, query, docs):
+        return None
+
+
+def test_sie_rerank_reorders_and_no_opinion_keeps_order():
+    hist = [Call("list_issues", {"owner": "x", "repo": "y"}, issues_json(77, 76, 75))]
+    base = ResultAwarePredictor(sie=DeadSIE())
+    flip = ResultAwarePredictor(sie=FlipSIE())
+    for p in (base, flip):
+        p.train([triage_session([5, 4]), triage_session([9, 8])])
+    assert base.predict(hist, 1)[0].call.args["issue_number"] == 77
+    assert flip.predict(hist, 1)[0].call.args["issue_number"] != 77

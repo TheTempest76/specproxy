@@ -22,16 +22,19 @@ class SpeculationConfig(BaseModel):
 
 
 class PredictorConfig(BaseModel):
-    kind: Literal["ngram"] = "ngram"
+    kind: Literal["ngram", "result"] = "ngram"   # result: learns which result field feeds the next call
     order: int = 2
     k: int = 2                      # candidates considered per step
     train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
+    sie_rerank: bool = False        # reorder candidates with the SIE reranker (measure with replay first)
 
 
 class SIEConfig(BaseModel):
     """Superlinked SIE. Put the key in the SIE_API_KEY environment variable, never in this file."""
     api_key: str = ""     # usually "${SIE_API_KEY}"; redacted from the ledger
-    endpoint: str = ""    # filled in once the SIE docs say what it is
+    endpoint: str = ""    # empty = SIE Serverless (https://api.superlinked.com); or a self-hosted URL
+    timeout_s: float = 2.0   # the speculation window is seconds; a slower answer is no answer
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
 
 class RecordingConfig(BaseModel):

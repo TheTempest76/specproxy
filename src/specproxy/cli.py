@@ -21,6 +21,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("ledgers", nargs="+")
     r.add_argument("--order", type=int, default=2)
     r.add_argument("-k", type=int, default=2)
+    r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
+    r.add_argument("--sie", metavar="CONFIG", default=None,
+                   help="rerank with SIE using this config's sie: section (sends redacted results to SIE)")
     args = p.parse_args(argv)
 
     if args.cmd == "serve":
@@ -31,7 +34,13 @@ def main(argv: list[str] | None = None) -> None:
         print_report(args.ledger)
     elif args.cmd == "replay":
         from .replay import print_replay
-        print_replay(args.ledgers, args.order, args.k)
+        sie = None
+        if args.sie:
+            from .sie_client import make_sie_client
+            sie = make_sie_client(load_config(args.sie).sie)
+            if hasattr(sie, "warm_up"):
+                sie._warm = True  # offline: wait for capacity on the first call instead of skipping
+        print_replay(args.ledgers, args.order, args.k, args.predictor, sie)
 
 
 if __name__ == "__main__":

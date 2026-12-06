@@ -16,7 +16,7 @@ appliance (Superlinked) arrives, it goes into the same socket and nothing else i
 - `StubSIEClient`: local heuristics, no network. It **agrees by default** and vetoes tool *names* containing a
   mutating verb the blocklist misses (`set_`, `post`, `trigger`, `approve`, `label`, `run`...). It splits
   camelCase, so `triggerWorkflow` is caught. It does not scan descriptions, to avoid the over-blocking seen in note 03.
-- `make_sie_client(cfg)`: always returns the stub for now. A marked `>>> REAL SIE CLIENT GOES HERE <<<`
+- `make_sie_client(cfg)`: **update (note 10): returns the real `SuperlinkedSIEClient` when a key or endpoint is set**, else the stub. Originally it always returned the stub. A marked `>>> REAL SIE CLIENT GOES HERE <<<`
   comment is the one place the real client plugs in.
 
 ## How it's wired

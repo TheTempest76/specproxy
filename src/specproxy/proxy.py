@@ -19,7 +19,7 @@ from .cache import SpecCache, make_key
 from .config import Config, UpstreamConfig
 from .eligibility import check_eligible
 from .ledger import read_ledger
-from .predictor import Call, NGramPredictor
+from .predictor import Call, NGramPredictor, ResultAwarePredictor
 from .replay import sessions_from_events
 from .sie_client import make_sie_client
 from .ledger import Ledger, args_hash
@@ -87,8 +87,11 @@ class Proxy:
         self._last_response: dict[str, float | None] = {}  # session -> monotonic time of last response_sent
         self._stack = AsyncExitStack()
         self.cache = SpecCache(cfg.speculation.ttl_seconds)
-        self.predictor = NGramPredictor(cfg.predictor.order)
         self.sie = make_sie_client(cfg.sie)
+        self.predictor = (ResultAwarePredictor(cfg.predictor.order, self.sie if cfg.predictor.sie_rerank else None)
+                          if cfg.predictor.kind == "result" else NGramPredictor(cfg.predictor.order))
+        self._step = 0
+        self._tasks: set[asyncio.Task] = set()  # background predictions (kept referenced until done)  # increments per request; a prediction is only applied to the step it was made for
         self._history: list[Call] = []
         self._pending: set[tuple[str, str]] = set()  # eligible predictions awaiting the next real call
         self._call_seq = 0
@@ -105,13 +108,15 @@ class Proxy:
             self.upstreams[ucfg.name] = Upstream(ucfg, client)
         await self.refresh_tools()
         self._train_predictor()
+        if self.cfg.mode != "off" and self.cfg.predictor.sie_rerank and hasattr(self.sie, "warm_up"):
+            self.sie.warm_up()
 
     def _train_predictor(self) -> None:
         """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""
         try:
             sessions = []
             for path in self.cfg.predictor.train_ledgers:
-                sessions += [[Call(c.tool, c.args) for c in s] for s in sessions_from_events(read_ledger(path))]
+                sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
             self.predictor.train(sessions)
         except Exception:  # noqa: BLE001
             pass
@@ -167,13 +172,15 @@ class Proxy:
         self.ledger.log("would_hit" if hit else "would_miss", sid, call_id=cid, tool=tool)
         self._pending = set()
 
-    def _predict_next(self, sid, args_call: Call) -> None:
-        """After a response: record the call, predict the next ones, log them and what was blocked."""
-        self._history.append(args_call)
-        if self.cfg.mode == "off":
+    async def _predict_next(self, sid, args_call: Call, step: int) -> None:
+        """Predict the next calls off the response path (SIE may take a while), then log them and what
+        was blocked. Dropped if the agent's next request already arrived: that prediction is stale."""
+        cands = await asyncio.to_thread(self.predictor.predict, list(self._history), self.cfg.predictor.k)
+        if step != self._step:
+            self.ledger.log("prediction_late", sid, after=args_call.tool)
             return
         pending, rows = set(), []
-        for cand in self.predictor.predict(self._history, self.cfg.predictor.k):
+        for cand in cands:
             t = cand.call.tool
             v = self._verdict(t, cand.call.args) if t in self.routes else None
             rows.append({"tool": t, "args": cand.call.args, "score": round(cand.score, 3),
@@ -198,6 +205,7 @@ class Proxy:
         args = params.arguments or {}
         self._call_seq += 1
         cid = self._call_seq
+        self._step += 1
         self.ledger.log("request_received", sid, call_id=cid, tool=params.name, args=args,
                         args_hash=args_hash(args), think_gap=gap)
         route = self.routes.get(params.name)
@@ -217,7 +225,7 @@ class Proxy:
             if eligible and self.cfg.mode == "on":
                 served = await self._serve_from_cache(sid, cid, params.name, key)
                 if served is not None:
-                    self._after_response(sid, params.name, args)
+                    self._after_response(sid, params.name, args, served)
                     return served
         except Exception:  # noqa: BLE001 - hard rule 5: fail open to normal forwarding
             pass
@@ -233,7 +241,7 @@ class Proxy:
                         ok=not res.is_error, size=_result_size(res), **self._result_fields(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
         self._last_response[sid] = time.monotonic()
-        self._after_response(sid, params.name, args)
+        self._after_response(sid, params.name, args, res)
         return res
 
     def _result_fields(self, res: types.CallToolResult) -> dict:
@@ -249,9 +257,16 @@ class Proxy:
         except Exception:  # noqa: BLE001 - logging must not break forwarding
             return {}
 
-    def _after_response(self, sid, tool: str, args: dict) -> None:
+    def _after_response(self, sid, tool: str, args: dict, res: types.CallToolResult) -> None:
+        """Record the call in the session history and start predicting the next one in the background."""
         try:
-            self._predict_next(sid, Call(tool, args))
+            # Redacted: with sie_rerank on, this text is sent to the SIE service.
+            text = self.ledger.redact.text(result_text(res))[:self.cfg.recording.max_result_chars]
+            self._history.append(Call(tool, args, text))
+            if self.cfg.mode != "off":
+                task = asyncio.get_running_loop().create_task(self._predict_next(sid, self._history[-1], self._step))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
         except Exception:  # noqa: BLE001 - prediction must never break forwarding
             pass
 

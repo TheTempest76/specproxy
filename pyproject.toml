@@ -2,8 +2,14 @@
 name = "specproxy"
 version = "0.1.0"
 description = "Speculative tool execution proxy for MCP agents"
-requires-python = ">=3.11"
-dependencies = ["mcp>=1.0", "pydantic>=2", "pyyaml", "rich"]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.0",
+    "pydantic>=2",
+    "pyyaml",
+    "rich",
+    "sie-sdk>=0.11.6",
+]
 
 [project.scripts]
 specproxy = "specproxy.cli:main"

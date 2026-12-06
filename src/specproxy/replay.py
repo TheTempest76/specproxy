@@ -9,7 +9,8 @@ from rich.console import Console
 from rich.table import Table
 
 from .ledger import read_ledger
-from .predictor import Call, NGramPredictor, Predictor
+from .predictor import Call, NGramPredictor, Predictor, ResultAwarePredictor
+from .sie_client import SIEClient
 
 
 @dataclass
@@ -24,7 +25,7 @@ class RecordedCall:
 
     @property
     def call(self) -> Call:
-        return Call(self.tool, self.args)
+        return Call(self.tool, self.args, self.result)
 
 
 @dataclass
@@ -113,12 +114,19 @@ def ngram_replay(sessions, order: int = 2, k: int = 2) -> ReplayResult:
     return replay(sessions, lambda: NGramPredictor(order), lambda p, s: p.train(s), k)
 
 
-def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, console: Console | None = None) -> None:
-    """Print baseline replay metrics over one or more ledgers."""
+def result_replay(sessions, order: int = 2, k: int = 2, sie: SIEClient | None = None) -> ReplayResult:
+    """Replay the result-aware predictor (optionally SIE-reranked)."""
+    return replay(sessions, lambda: ResultAwarePredictor(order, sie), lambda p, s: p.train(s), k)
+
+
+def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, kind: str = "ngram",
+                 sie: SIEClient | None = None, console: Console | None = None) -> None:
+    """Print replay metrics for one predictor over one or more ledgers."""
     console = console or Console(width=100)
     sessions = [s for p in paths for s in sessions_from_events(read_ledger(p))]
-    r = ngram_replay(sessions, order, k)
-    t = Table(title=f"Replay: n-gram(order={order}, k={k}) over {len(sessions)} sessions")
+    r = result_replay(sessions, order, k, sie) if kind == "result" else ngram_replay(sessions, order, k)
+    label = kind + ("+sie" if sie else "")
+    t = Table(title=f"Replay: {label}(order={order}, k={k}) over {len(sessions)} sessions")
     t.add_column("metric")
     t.add_column("value", justify="right")
     pct = lambda v: "-" if v is None else f"{v:.0%}"

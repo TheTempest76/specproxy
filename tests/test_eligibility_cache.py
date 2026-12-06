@@ -187,7 +187,10 @@ def test_stub_sie_vetoes_mutating_names_only():
     # wired as an eligibility veto: trusted + readOnly is still denied when the stub objects
     assert not verdict(tool("set_labels", read_only=True), cfg=EligibilityConfig(blocklist_patterns=[]),
                        classifier=sie.classify_read_only).ok
-    assert make_sie_client(SIEConfig(api_key="k")).name == "stub"  # real client not wired yet
+    assert make_sie_client(SIEConfig()).name == "stub"                  # no key, no endpoint -> local stub
+    real = make_sie_client(SIEConfig(api_key="k"))
+    assert real.name == "superlinked"
+    assert real.rerank("q", ["a", "b"]) is None  # not warmed up -> no opinion, no network call
 
 
 def test_sie_key_is_redacted():

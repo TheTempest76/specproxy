@@ -18,7 +18,7 @@ Claude Code talks to SpecProxy; SpecProxy talks to them. Ledgers go to `D:/dev/s
 - **SIE = Superlinked Inference Engine**: an inference server (embed / rerank / extract), self-hosted or hosted as
   SIE Serverless (`https://api.superlinked.com`). It does **not** store vectors; we keep our own index.
 - Python SDK `sie-sdk` (`from sie_sdk import SIEClient`), key from the `SIE_API_KEY` env var (matches our setup).
-  **Requires Python 3.12+; this project is on 3.11.** Either bump Python or call the documented HTTP endpoints.
+  Requires Python 3.12+. **Update: project bumped to 3.12 (note 10).**
 - Maps onto our three jobs:
   - **retrieve similar past moments** -> `client.encode(...)` embeddings + our own cosine search
   - **rerank candidates** -> `client.score(model, query, items)` (e.g. `BAAI/bge-reranker-v2-m3`)

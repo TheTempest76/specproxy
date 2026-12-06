@@ -27,6 +27,14 @@
 - Known gap for the speculator milestone: a speculative read launched while a write is still in flight
   could return pre-write data. The speculator must not launch while a non-eligible call is in flight.
 
+## SIE client (2026-12-06)
+- Bumped Python 3.11 -> 3.12 for `sie-sdk` (user approved).
+- SIE used only for reranking (`client.score`); classification stays heuristic (no documented classifier).
+- `wait_for_capacity=False` + 2s budget + background warm-up: cold SIE models take minutes, windows are seconds.
+- `sie_rerank` off by default: it sends redacted result text to Superlinked, and its value is unproven until replay says so.
+- Args extracted with regex, not SIE's GLiNER extractor: issue numbers/URLs are structured; regex is exact and works on truncated JSON.
+- Prediction runs in a background task; stale predictions are dropped (`prediction_late`), never applied to the wrong step.
+
 ## M4/M5
 - Ledgers do not store result text; the n-gram baseline does not need it. Result-aware predictor will need an
   opt-in, redacted `record_results`. Decide this BEFORE recording real sessions, or they must be re-recorded.
