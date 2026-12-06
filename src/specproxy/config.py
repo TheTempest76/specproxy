@@ -34,7 +34,7 @@ class SIEConfig(BaseModel):
     api_key: str = ""     # usually "${SIE_API_KEY}"; redacted from the ledger
     endpoint: str = ""    # empty = SIE Serverless (https://api.superlinked.com); or a self-hosted URL
     timeout_s: float = 2.0   # the speculation window is seconds; a slower answer is no answer
-    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"   # verified on SIE Serverless, ~0.4s warm
 
 
 class RecordingConfig(BaseModel):

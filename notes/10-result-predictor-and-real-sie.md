@@ -60,3 +60,18 @@ call to SIE. Now prediction runs in a background task while the agent thinks.
 **Analogy: the waiter serves your plate first, then writes down guesses on the way back to the kitchen.**
 If the agent's next request arrives before the guess is ready, the guess is thrown away (`prediction_late`
 in the ledger), never applied to the wrong step.
+
+## Live check against SIE Serverless (2026-12-06)
+- The key works. `BAAI/bge-reranker-v2-m3` (from the docs example) is **not** offered on Serverless; `list_models()`
+  shows 55 models. Default switched to **`Qwen/Qwen3-Reranker-0.6B`**.
+- Latency: **0.83s first call, ~0.36s warm.** That fits inside a typical think gap (seconds), and the 2s budget.
+- Sanity test: query "after list_issues the result was [#4512, #4511...]", candidates `create_issue`, `get_issue #4512`,
+  `fetch`. Scores: get_issue **0.999**, create_issue 0.041, fetch 0.0. Right order, wide margin.
+
+Other catalogue models that fit the plan (for the "right model per step" story):
+| Job | Model |
+|---|---|
+| zero-shot "is this tool read-only?" | `knowledgator/gliclass-instruct-large-v1.0`, `MoritzLaurer/deberta-v3-large-zeroshot-v2.0` |
+| extract args from prose (web pages) | `fastino/gliner2-base-v1`, `urchade/gliner_multi-v2.1` (GLiNER) |
+| scrub PII before anything leaves | `superlinked/pii-redact` |
+| similar past moments | `Qwen/Qwen3-Embedding-4B`, `BAAI/bge-m3` |
