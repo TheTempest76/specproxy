@@ -7,6 +7,9 @@
 | 2026-12-05 | Cache entries are futures | Gives in-flight dedupe (rule 4) for free |
 | 2026-12-05 | Keep description-scanning blocklist despite false positives | Spec'd in CLAUDE.md; failure direction is safe. Tune patterns in config instead |
 | 2026-12-05 | No `sie_client.py` created yet | CLAUDE.md: don't invent the SIE API; the classifier hook is a plain callable |
+| 2026-12-06 | Created `sie_client.py`: abstract `SIEClient` + `StubSIEClient`, wired as the eligibility veto | CLAUDE.md described it but it never existed; the stub needs no API knowledge |
+| 2026-12-06 | Stub vetoes on tool-name tokens only, not descriptions | Avoid the description false positives found in note 03 |
+| 2026-12-06 | SIE key via `SIE_API_KEY` env var, redacted from ledger | Same pattern as GITHUB_TOKEN; never in committed files |
 
 ## Open questions
 - **Blocklist vs. real GitHub tool descriptions.** Likely to over-block reads (e.g. "...and comments").

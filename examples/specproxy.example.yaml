@@ -17,3 +17,5 @@ upstreams:
 eligibility:
   blocklist_patterns: ["create", "update", "delete", "merge", "push", "write", "send", "comment", "add_", "remove", "close"]
   allowlist_tools: []
+sie:                 # Superlinked SIE (not wired yet: the stub heuristics run until it is)
+  api_key: "${SIE_API_KEY}"   # set the SIE_API_KEY env var; never paste the key here

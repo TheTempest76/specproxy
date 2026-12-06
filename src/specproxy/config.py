@@ -28,6 +28,12 @@ class PredictorConfig(BaseModel):
     train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
 
 
+class SIEConfig(BaseModel):
+    """Superlinked SIE. Put the key in the SIE_API_KEY environment variable, never in this file."""
+    api_key: str = ""     # usually "${SIE_API_KEY}"; redacted from the ledger
+    endpoint: str = ""    # filled in once the SIE docs say what it is
+
+
 class UpstreamConfig(BaseModel):
     name: str
     command: str
@@ -46,6 +52,7 @@ class Config(BaseModel):
     ledger_dir: str = "data"
     speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
     predictor: PredictorConfig = Field(default_factory=PredictorConfig)
+    sie: SIEConfig = Field(default_factory=SIEConfig)
     upstreams: list[UpstreamConfig] = Field(default_factory=list)
     eligibility: EligibilityConfig = Field(default_factory=EligibilityConfig)
 
@@ -56,8 +63,9 @@ class Config(BaseModel):
         return {False: "off", True: "on"}.get(v, v) if isinstance(v, bool) else v
 
     def secret_values(self) -> list[str]:
-        """Interpolated upstream env values; the ledger redacts these verbatim."""
-        return [v for u in self.upstreams for v in u.env.values() if v]
+        """Interpolated upstream env values and the SIE key; the ledger redacts these verbatim."""
+        return [v for u in self.upstreams for v in u.env.values() if v] + (
+            [self.sie.api_key] if self.sie.api_key else [])
 
 
 def _interpolate(value):

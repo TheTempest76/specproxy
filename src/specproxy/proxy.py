@@ -21,6 +21,7 @@ from .eligibility import check_eligible
 from .ledger import read_ledger
 from .predictor import Call, NGramPredictor
 from .replay import sessions_from_events
+from .sie_client import make_sie_client
 from .ledger import Ledger, args_hash
 
 
@@ -76,6 +77,7 @@ class Proxy:
         self._stack = AsyncExitStack()
         self.cache = SpecCache(cfg.speculation.ttl_seconds)
         self.predictor = NGramPredictor(cfg.predictor.order)
+        self.sie = make_sie_client(cfg.sie)
         self._history: list[Call] = []
         self._pending: set[tuple[str, str]] = set()  # eligible predictions awaiting the next real call
         self._call_seq = 0
@@ -130,13 +132,14 @@ class Proxy:
         no stable per-connection identity to key on."""
         if self.session_id not in self._last_response:
             self._last_response[self.session_id] = None
-            self.ledger.log("session_start", self.session_id, mode=self.cfg.mode,
+            self.ledger.log("session_start", self.session_id, mode=self.cfg.mode, sie=self.sie.name,
                             upstreams=list(self.upstreams), eligible=self._eligibility_map())
         return self.session_id
 
     def _verdict(self, public: str, args: dict):
         route = self.routes[public]
-        return check_eligible(route.tool, route.original_name, route.upstream.cfg, self.cfg.eligibility, args)
+        return check_eligible(route.tool, route.original_name, route.upstream.cfg, self.cfg.eligibility, args,
+                              classifier=self.sie.classify_read_only)
 
     def _eligibility_map(self) -> dict[str, bool]:
         """Per-tool eligibility, recorded so offline replay can apply the same rules."""
@@ -193,8 +196,7 @@ class Proxy:
         key = make_key(up_name, route.original_name, args)
         eligible = False
         try:
-            eligible = check_eligible(route.tool, route.original_name, route.upstream.cfg,
-                                      self.cfg.eligibility, args).ok
+            eligible = self._verdict(params.name, args).ok
             if not eligible:
                 # Hard rule 2: a possibly-mutating call drops the upstream's cache BEFORE it is forwarded.
                 dropped = self.cache.invalidate_upstream(up_name)

@@ -173,3 +173,23 @@ async def test_cache_never_served_outside_on_mode(tmp_path):
         await client.call_tool("get_item", {"id": "item-1"})
     assert len(upstream_calls(tmp_path)) == 2
     assert not events(ledger, "spec_hit")
+
+
+# -- SIE seam ------------------------------------------------------------------
+def test_stub_sie_vetoes_mutating_names_only():
+    from specproxy.config import SIEConfig
+    from specproxy.sie_client import StubSIEClient, make_sie_client
+    sie = StubSIEClient()
+    assert sie.classify_read_only(tool("get_issue"), {})
+    assert sie.classify_read_only(tool("search_code", "Run a search"), {})   # description not scanned
+    assert not sie.classify_read_only(tool("set_labels"), {})
+    assert not sie.classify_read_only(tool("triggerWorkflow"), {})            # camelCase split
+    # wired as an eligibility veto: trusted + readOnly is still denied when the stub objects
+    assert not verdict(tool("set_labels", read_only=True), cfg=EligibilityConfig(blocklist_patterns=[]),
+                       classifier=sie.classify_read_only).ok
+    assert make_sie_client(SIEConfig(api_key="k")).name == "stub"  # real client not wired yet
+
+
+def test_sie_key_is_redacted():
+    from specproxy.config import SIEConfig
+    assert "sk-secret-123" in Config(sie=SIEConfig(api_key="sk-secret-123")).secret_values()
