@@ -35,6 +35,20 @@
 - Args extracted with regex, not SIE's GLiNER extractor: issue numbers/URLs are structured; regex is exact and works on truncated JSON.
 - Prediction runs in a background task; stale predictions are dropped (`prediction_late`), never applied to the wrong step.
 
+## GLiNER for arguments in prose (2026-12-08)
+- Regex still handles JSON fields and URLs (exact). GLiNER handles the rest: a value the next call used that
+  appears word-for-word in the previous result's *text* is learnt as `entity:<label>`, label from the argument
+  name (`path` -> "file path", `package` -> "package name"; zero-shot, so any phrase works).
+- Only values new to the session count. Otherwise `repo=uv`, which is on every page, would look extracted.
+  Analogy: when a student writes an answer, credit the textbook only if they hadn't already written it earlier.
+- Model: `fastino/gliner2-base-v1`, chosen live over `urchade/gliner_multi-v2.1` (gliner2 found file paths and
+  `owner/repo`; gliner_multi found only package names). 0.40 s warm through the client, 1.4 s first call.
+- Known limit, seen live: with two file paths in one sentence, gliner2 returns only the first. Text is sent in
+  ~1200-char windows (max 8) so long pages aren't cut off after the model's few hundred tokens.
+- Same rules as rerank: warm-up in the background, no opinion while cold, fail open, opt-in
+  (`predictor.sie_entities`) because it sends redacted result text to SIE.
+- Replay can measure it alone: `--sie specproxy.yaml --use entities` (or `both`).
+
 ## README and diagrams (2026-12-07)
 - README rewritten for people meeting the project for the first time: problem, how it works, safety, models,
   measured classifier results, honest status (`on` serves hits but nothing launches early calls yet), setup.

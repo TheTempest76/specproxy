@@ -104,7 +104,8 @@ class Proxy:
         self._stack = AsyncExitStack()
         self.cache = SpecCache(cfg.speculation.ttl_seconds)
         self.sie = make_sie_client(cfg.sie)
-        self.predictor = (ResultAwarePredictor(cfg.predictor.order, self.sie if cfg.predictor.sie_rerank else None)
+        self.predictor = (ResultAwarePredictor(cfg.predictor.order, self.sie if cfg.predictor.sie_rerank else None,
+                                               entities=self.sie if cfg.predictor.sie_entities else None)
                           if cfg.predictor.kind == "result" else NGramPredictor(cfg.predictor.order))
         self._step = 0
         self._tasks: set[asyncio.Task] = set()  # background predictions (kept referenced until done)  # increments per request; a prediction is only applied to the step it was made for
@@ -124,8 +125,9 @@ class Proxy:
             self.upstreams[ucfg.name] = Upstream(ucfg, client)
         await self.refresh_tools()
         self._train_predictor()
-        if self.cfg.mode != "off" and self.cfg.predictor.sie_rerank and hasattr(self.sie, "warm_up"):
-            self.sie.warm_up()
+        p = self.cfg.predictor
+        if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
+            self.sie.warm_up(rerank=p.sie_rerank, entities=p.sie_entities)
 
     def _train_predictor(self) -> None:
         """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""

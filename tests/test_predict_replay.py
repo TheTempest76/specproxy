@@ -184,3 +184,66 @@ def test_sie_rerank_reorders_and_no_opinion_keeps_order():
         p.train([triage_session([5, 4]), triage_session([9, 8])])
     assert base.predict(hist, 1)[0].call.args["issue_number"] == 77
     assert flip.predict(hist, 1)[0].call.args["issue_number"] != 77
+
+
+class FakeEntities:
+    """Stands in for GLiNER on SIE: returns fixed spans per label and records what it was asked."""
+    name = "fake"
+
+    def __init__(self, spans):
+        self.spans, self.asked = spans, []
+
+    def extract_entities(self, text, labels):
+        self.asked.append(labels)
+        return {lb: self.spans.get(lb, []) for lb in labels}
+
+
+def _prose_sessions():
+    from specproxy.predictor import Call
+    readme = "uv is fast. See docs/install.md for setup and the uv guide."
+    return [[Call("list_issues", {"owner": "astral-sh", "repo": "uv"}, '{"issues": []}'),
+             Call("get_readme", {"owner": "astral-sh", "repo": "uv"}, readme),
+             Call("get_file_contents", {"owner": "astral-sh", "repo": "uv", "path": "docs/install.md"}, "...")]]
+
+
+def test_prose_argument_learnt_as_entity_and_filled_by_gliner():
+    from specproxy.predictor import Call, ResultAwarePredictor
+    ents = FakeEntities({"file path": ["docs/migration.md", "docs/faq.md"]})
+    p = ResultAwarePredictor(entities=ents)
+    p.train(_prose_sessions())
+    # repo=uv also appears in the README text, but it was already used: only path is learnt from prose
+    assert p._sources[("get_readme", "get_file_contents", "path")] == {"entity:file path": 1}
+    assert ("get_readme", "get_file_contents", "repo") not in p._sources
+    history = [Call("list_issues", {"owner": "astral-sh", "repo": "uv"}, "{}"),
+               Call("get_readme", {"owner": "astral-sh", "repo": "uv"}, "Read docs/migration.md first.")]
+    top = p.predict(history, k=2)
+    assert [c.call.args["path"] for c in top] == ["docs/migration.md", "docs/faq.md"]
+    assert top[0].call.args["repo"] == "uv" and ents.asked == [["file path"]]
+
+
+def test_prose_source_ignored_without_gliner():
+    from specproxy.predictor import Call, ResultAwarePredictor
+    p = ResultAwarePredictor()
+    p.train(_prose_sessions())
+    history = [Call("get_readme", {"owner": "astral-sh", "repo": "uv"}, "Read docs/migration.md first.")]
+    assert all(c.call.args.get("path") != "docs/migration.md" for c in p.predict(history, k=3))
+
+
+def test_entities_by_label_orders_filters_and_dedupes():
+    from specproxy.sie_client import entities_by_label
+    res = [{"entities": [{"text": "b.md", "label": "file path", "score": 0.9, "start": 20},
+                         {"text": "a.md", "label": "file path", "score": 0.95, "start": 5},
+                         {"text": "x.md", "label": "file path", "score": 0.2, "start": 9}]},
+           {"entities": [{"text": "a.md", "label": "file path", "score": 0.9, "start": 0},
+                         {"text": "ruff", "label": "package name", "score": 0.9, "start": 3}]}]
+    assert entities_by_label(res, ["file path"], 0.5) == {"file path": ["a.md", "b.md"]}
+
+
+def test_superlinked_entities_no_opinion_when_cold_and_windows_text():
+    from specproxy.config import SIEConfig
+    from specproxy.sie_client import SuperlinkedSIEClient, text_windows
+    sie = SuperlinkedSIEClient(SIEConfig(api_key="k"))
+    assert sie.extract_entities("see docs/a.md", ["file path"]) is None   # cold: never waits
+    words = " ".join(f"w{i}" for i in range(2000))
+    wins = text_windows(words, size=1200, limit=8)
+    assert len(wins) == 8 and all(len(w) <= 1200 for w in wins) and "".join(wins) == words[:sum(map(len, wins))]

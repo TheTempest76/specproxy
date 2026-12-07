@@ -92,6 +92,31 @@ def find_sources(result: str, value) -> set[str]:
     return out
 
 
+# What GLiNER should look for, by argument name. Zero-shot: any plain phrase works as a label.
+_ENTITY_LABELS = {"path": "file path", "file_path": "file path", "filename": "file name",
+                  "repo": "repository name", "repository": "repository name",
+                  "owner": "GitHub user or organization", "package": "package name",
+                  "package_name": "package name", "query": "search query", "q": "search query"}
+
+
+def entity_label(arg: str) -> str:
+    """The GLiNER label for an argument: a known phrase, else the argument name in words."""
+    return _ENTITY_LABELS.get(arg.lower(), arg.replace("_", " ").strip())
+
+
+def prose_source(result: str, arg: str, value, seen: set[str]) -> str | None:
+    """``entity:<label>`` if ``value`` is new to the session and appears as a word in ``result``.
+
+    Only values the session hasn't used before count: ``repo=uv`` turns up in nearly every result, but it
+    came from the earlier calls, not from this text.
+    """
+    if not isinstance(value, str) or len(value) < 2 or value in seen or value.startswith(("http://", "https://")):
+        return None
+    if re.search(r"(?<![\w/.-])" + re.escape(value) + r"(?![\w/-])", result):
+        return "entity:" + entity_label(arg)
+    return None
+
+
 def extract_values(result: str, source: str) -> list:
     """All values for ``source`` in ``result``, in document order, deduplicated."""
     if source == "url":
@@ -119,12 +144,16 @@ class ResultAwarePredictor:
     result the argument value came from (e.g. ``list_issues`` result ``"number"`` -> ``get_issue.issue_number``).
     Prediction extracts those fields from the live result, in order, and builds calls from them.
     Other arguments are copied from earlier calls in the session (owner/repo) or the most common value.
+    Arguments that came from prose (a file path in a README, a package name on a web page) are learnt as
+    ``entity:<label>`` sources and, given ``entities``, extracted live with GLiNER on SIE.
     Falls back to the n-gram baseline when it has nothing to say. SIE, if given, reorders the candidates.
     """
 
-    def __init__(self, order: int = 2, sie: SIEClient | None = None, per_tool: int = 5) -> None:
+    def __init__(self, order: int = 2, sie: SIEClient | None = None, per_tool: int = 5,
+                 entities: SIEClient | None = None) -> None:
         self.ngram = NGramPredictor(order)
         self.sie = sie
+        self.entities = entities
         self.per_tool = per_tool
         self._next_tool: dict[str, Counter] = defaultdict(Counter)
         self._sources: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
@@ -135,18 +164,22 @@ class ResultAwarePredictor:
         """Learn tool transitions, argument templates and argument sources."""
         self.ngram.train(sessions)
         for calls in sessions:
+            seen: set[str] = set()  # string argument values the session has used so far
             for i, nxt in enumerate(calls):
                 tkey = canonical_json(nxt.args)
                 self._templates[nxt.tool][tkey] += 1
                 self._template_args[(nxt.tool, tkey)] = nxt.args
-                if i == 0:
-                    continue
-                prev = calls[i - 1]
-                self._next_tool[prev.tool][nxt.tool] += 1
-                if prev.result:
-                    for arg, val in nxt.args.items():
-                        for src in find_sources(prev.result, val):
-                            self._sources[(prev.tool, nxt.tool, arg)][src] += 1
+                if i > 0:
+                    prev = calls[i - 1]
+                    self._next_tool[prev.tool][nxt.tool] += 1
+                    if prev.result:
+                        for arg, val in nxt.args.items():
+                            srcs = find_sources(prev.result, val)
+                            if not srcs and (src := prose_source(prev.result, arg, val, seen)):
+                                srcs = {src}
+                            for src in srcs:
+                                self._sources[(prev.tool, nxt.tool, arg)][src] += 1
+                seen.update(v for v in nxt.args.values() if isinstance(v, str))
 
     def predict(self, history: list[Call], k: int) -> list[Candidate]:
         if not history:
@@ -168,8 +201,13 @@ class ResultAwarePredictor:
 
     def _fill(self, tool: str, last: Call, history: list[Call]) -> list[dict]:
         """Candidate argument dicts for ``tool``, the result-fed argument varying, best first."""
-        sourced = {arg: srcs.most_common(1)[0][0] for (p, t, arg), srcs in self._sources.items()
-                   if p == last.tool and t == tool and srcs}
+        sourced = {}
+        for (p, t, arg), srcs in self._sources.items():
+            if p != last.tool or t != tool:
+                continue
+            usable = [(s, n) for s, n in srcs.most_common() if self.entities or not s.startswith("entity:")]
+            if usable:  # without GLiNER, a prose source can't be read: fall back to the next-best source
+                sourced[arg] = usable[0][0]
         templates = self._templates.get(tool)
         if not sourced or not templates:
             return []
@@ -182,13 +220,21 @@ class ResultAwarePredictor:
             recent = next((c.args[name] for c in reversed(history) if name in c.args), None)
             base[name] = recent if recent is not None else default
         out = []
-        for v in extract_values(last.result or "", src)[:self.per_tool]:
+        for v in self._values(last.result or "", src)[:self.per_tool]:
             if isinstance(template.get(arg), str) and not isinstance(v, str):
                 v = str(v)
             elif isinstance(template.get(arg), int) and isinstance(v, str) and v.isdigit():
                 v = int(v)
             out.append({**base, arg: v})
         return out
+
+    def _values(self, result: str, src: str) -> list:
+        """Values for a learnt source: regex for JSON fields and URLs, GLiNER for prose entities."""
+        if not src.startswith("entity:"):
+            return extract_values(result, src)
+        label = src[len("entity:"):]
+        found = self.entities.extract_entities(result, [label]) if self.entities else None
+        return (found or {}).get(label, [])
 
     def _rerank(self, last: Call, ranked: list[Candidate], k: int) -> list[Candidate]:
         """Let SIE reorder the top few candidates; keep the heuristic order on no opinion."""

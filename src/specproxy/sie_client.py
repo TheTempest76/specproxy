@@ -1,6 +1,7 @@
 """The SIE (Superlinked Inference Engine) seam: abstract client, local stub, and the real client.
 
-SIE is an inference server (embed / rerank / extract). SpecProxy uses it for reranking predicted calls.
+SIE is an inference server (embed / rerank / extract). SpecProxy uses it to rerank predicted calls, to pull
+arguments out of prose results (GLiNER), and as a veto-only read-only classifier.
 Every method fails open: an error or timeout returns "no opinion" and never raises into the proxy.
 """
 from __future__ import annotations
@@ -27,8 +28,28 @@ class SIEClient(ABC):
         """Relevance of each doc to ``query`` (same order as ``docs``), or None for "no opinion"."""
         return None
 
+    def extract_entities(self, text: str, labels: list[str]) -> dict[str, list[str]] | None:
+        """Spans of ``text`` for each label, in document order, or None for "no opinion"."""
+        return None
+
     def prime(self, tools: list[types.Tool]) -> None:
         """Prepare per-tool verdicts ahead of time (eligibility runs on the request path)."""
+
+
+def text_windows(text: str, size: int = 1200, limit: int = 8) -> list[str]:
+    """Split ``text`` into at most ``limit`` windows of about ``size`` chars, cutting at whitespace.
+
+    GLiNER reads a few hundred tokens at a time; a long page in one piece loses spans past that point.
+    """
+    out, i = [], 0
+    while i < len(text) and len(out) < limit:
+        end = min(len(text), i + size)
+        if end < len(text):
+            cut = text.rfind(" ", i + size // 2, end)
+            end = cut if cut > i else end
+        out.append(text[i:end])
+        i = end
+    return out
 
 
 # Zero-shot labels: the first means "only reads". Phrased as plain behaviour, which these models handle best.
@@ -80,7 +101,8 @@ class SuperlinkedSIEClient(SIEClient):
         self._sdk = _SDKClient(cfg.endpoint or None, api_key=cfg.api_key or None, timeout_s=cfg.timeout_s)
         # Background work (warm-up, classifying a whole tool list) is off the request path: generous timeout.
         self._sdk_bg = _SDKClient(cfg.endpoint or None, api_key=cfg.api_key or None, timeout_s=120)
-        self._warm = False
+        self._warm = False            # reranker loaded
+        self._entities_warm = False   # GLiNER loaded
         self._read_scores: dict[str, float] = {}
 
     def classify_read_only(self, tool: types.Tool, args: dict) -> bool:
@@ -125,16 +147,46 @@ class SuperlinkedSIEClient(SIEClient):
         except Exception:  # noqa: BLE001 - fail open
             return None
 
-    def warm_up(self) -> None:
-        """Load the rerank model in the background (cold start can take minutes)."""
+    def extract_entities(self, text: str, labels: list[str]) -> dict[str, list[str]] | None:
+        if not text or not labels or not self._entities_warm:
+            return None  # cold: no opinion rather than a multi-minute wait
+        try:
+            windows = text_windows(text)
+            res = self._sdk.extract(self.cfg.entity_model, [{"id": str(i), "text": w} for i, w in enumerate(windows)],
+                                    labels=labels, wait_for_capacity=False, provision_timeout_s=self.cfg.timeout_s)
+            return entities_by_label(res if isinstance(res, list) else [res], labels, self.cfg.entity_threshold)
+        except Exception:  # noqa: BLE001 - fail open
+            return None
+
+    def warm_up(self, rerank: bool = True, entities: bool = False) -> None:
+        """Load the models in the background (a cold start can take minutes)."""
         def run() -> None:
-            try:
-                self._sdk_bg.score(self.cfg.rerank_model, {"text": "warm up"}, [{"id": "0", "text": "warm up"}],
-                                provision_timeout_s=600)
-                self._warm = True
-            except Exception:  # noqa: BLE001 - stays cold: rerank keeps returning None
-                pass
+            if rerank:
+                try:
+                    self._sdk_bg.score(self.cfg.rerank_model, {"text": "warm up"},
+                                       [{"id": "0", "text": "warm up"}], provision_timeout_s=600)
+                    self._warm = True
+                except Exception:  # noqa: BLE001 - stays cold: rerank keeps returning None
+                    pass
+            if entities:
+                try:
+                    self._sdk_bg.extract(self.cfg.entity_model, [{"id": "0", "text": "warm up"}],
+                                         labels=["file path"], provision_timeout_s=600)
+                    self._entities_warm = True
+                except Exception:  # noqa: BLE001 - stays cold: extract_entities keeps returning None
+                    pass
         threading.Thread(target=run, name="sie-warmup", daemon=True).start()
+
+
+def entities_by_label(results: list[dict], labels: list[str], threshold: float) -> dict[str, list[str]]:
+    """GLiNER results (one per window, in order) -> label -> unique span texts in document order."""
+    out: dict[str, list[str]] = {lb: [] for lb in labels}
+    for r in results:
+        for e in sorted(r.get("entities") or [], key=lambda e: e.get("start", 0)):
+            label, span = e.get("label"), (e.get("text") or "").strip()
+            if label in out and span and float(e.get("score", 0)) >= threshold and span not in out[label]:
+                out[label].append(span)
+    return out
 
 
 def make_sie_client(cfg: SIEConfig) -> SIEClient:

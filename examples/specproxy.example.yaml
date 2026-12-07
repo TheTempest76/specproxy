@@ -7,6 +7,7 @@ predictor:
   kind: result             # ngram | result
   train_ledgers: []        # recorded ledgers to learn from, exact paths, e.g. ["data/ledger-20261207-153419.jsonl"]
   sie_rerank: false        # reorder guesses with the SIE reranker (sends redacted results to SIE)
+  sie_entities: false      # pull arguments out of prose results with GLiNER (sends redacted results to SIE)
 speculation:
   max_parallel: 2
   ttl_seconds: 30

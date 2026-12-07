@@ -23,7 +23,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-k", type=int, default=2)
     r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
     r.add_argument("--sie", metavar="CONFIG", default=None,
-                   help="rerank with SIE using this config's sie: section (sends redacted results to SIE)")
+                   help="use SIE with this config's sie: section (sends redacted results to SIE)")
+    r.add_argument("--use", choices=["rerank", "entities", "both"], default="rerank",
+                   help="with --sie: rerank candidates, pull prose arguments with GLiNER, or both")
     e = sub.add_parser("eval-classifier", help="score read-only classifiers against upstream tool annotations")
     e.add_argument("-c", "--config", default="specproxy.yaml")
     e.add_argument("--model", action="append", default=None, help="SIE zero-shot model (repeatable)")
@@ -46,8 +48,11 @@ def main(argv: list[str] | None = None) -> None:
             from .sie_client import make_sie_client
             sie = make_sie_client(load_config(args.sie).sie)
             if hasattr(sie, "warm_up"):
-                sie._warm = True  # offline: wait for capacity on the first call instead of skipping
-        print_replay(args.ledgers, args.order, args.k, args.predictor, sie)
+                # offline: wait for capacity on the first call instead of skipping
+                sie._warm = sie._entities_warm = True
+        rerank = sie if args.use in ("rerank", "both") else None
+        entities = sie if args.use in ("entities", "both") else None
+        print_replay(args.ledgers, args.order, args.k, args.predictor, rerank, entities=entities)
 
 
 if __name__ == "__main__":

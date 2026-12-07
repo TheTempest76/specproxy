@@ -27,6 +27,7 @@ class PredictorConfig(BaseModel):
     k: int = 2                      # candidates considered per step
     train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
     sie_rerank: bool = False        # reorder candidates with the SIE reranker (measure with replay first)
+    sie_entities: bool = False      # pull arguments out of prose results with GLiNER on SIE
 
 
 class SIEConfig(BaseModel):
@@ -37,6 +38,8 @@ class SIEConfig(BaseModel):
     rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"   # verified on SIE Serverless, ~0.4s warm
     classifier_model: str = "MoritzLaurer/deberta-v3-large-zeroshot-v2.0"  # zero-shot, ~0.4s per batch
     read_threshold: float = 0.8   # veto unless the classifier is at least this sure a tool only reads
+    entity_model: str = "fastino/gliner2-base-v1"   # GLiNER: beat gliner_multi-v2.1 live, ~0.4s warm
+    entity_threshold: float = 0.5   # drop spans GLiNER is less sure of
 
 
 class RecordingConfig(BaseModel):

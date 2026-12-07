@@ -114,18 +114,22 @@ def ngram_replay(sessions, order: int = 2, k: int = 2) -> ReplayResult:
     return replay(sessions, lambda: NGramPredictor(order), lambda p, s: p.train(s), k)
 
 
-def result_replay(sessions, order: int = 2, k: int = 2, sie: SIEClient | None = None) -> ReplayResult:
-    """Replay the result-aware predictor (optionally SIE-reranked)."""
-    return replay(sessions, lambda: ResultAwarePredictor(order, sie), lambda p, s: p.train(s), k)
+def result_replay(sessions, order: int = 2, k: int = 2, sie: SIEClient | None = None,
+                  entities: SIEClient | None = None) -> ReplayResult:
+    """Replay the result-aware predictor (optionally SIE-reranked, optionally with GLiNER entities)."""
+    return replay(sessions, lambda: ResultAwarePredictor(order, sie, entities=entities),
+                  lambda p, s: p.train(s), k)
 
 
 def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, kind: str = "ngram",
-                 sie: SIEClient | None = None, console: Console | None = None) -> None:
+                 sie: SIEClient | None = None, console: Console | None = None,
+                 entities: SIEClient | None = None) -> None:
     """Print replay metrics for one predictor over one or more ledgers."""
     console = console or Console(width=100)
     sessions = [s for p in paths for s in sessions_from_events(read_ledger(p))]
-    r = result_replay(sessions, order, k, sie) if kind == "result" else ngram_replay(sessions, order, k)
-    label = kind + ("+sie" if sie else "")
+    r = (result_replay(sessions, order, k, sie, entities) if kind == "result"
+         else ngram_replay(sessions, order, k))
+    label = kind + ("+rerank" if sie else "") + ("+gliner" if entities else "")
     t = Table(title=f"Replay: {label}(order={order}, k={k}) over {len(sessions)} sessions")
     t.add_column("metric")
     t.add_column("value", justify="right")

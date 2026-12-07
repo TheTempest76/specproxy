@@ -27,7 +27,8 @@ descriptions and annotations unchanged. Every real call is forwarded as is. Afte
 
 1. **Predict.** The predictor proposes the likely next calls. The result-aware predictor learns from recorded
    sessions which field of a result feeds the next call (`list_issues` returns `#4512`, next comes
-   `get_issue 4512`).
+   `get_issue 4512`). When the value sits in prose instead, like a file path in a README or a package name
+   on a web page, **GLiNER** on SIE pulls it out of the text.
 2. **Gate.** Each guess must pass the eligibility gate below.
 3. **Run early and cache.** An eligible guess runs against the real server; its result waits in the cache.
 4. **Hit or miss.** If the agent asks for exactly that call, same tool, same arguments, it gets the cached
@@ -57,7 +58,12 @@ All models run on [Superlinked's inference engine (SIE)](https://superlinked.com
 | Arguments from JSON results | Regex: exact, works on truncated JSON | Built |
 | Order the candidate calls | `Qwen3-Reranker-0.6B`, 0.36 s warm | Built, measured live |
 | Is this tool read-only? | `DeBERTa-v3-large` zero-shot, veto only | Built, measured |
-| Arguments from prose pages | GLiNER | Planned |
+| Arguments from prose pages | `gliner2-base` (GLiNER), 0.40 s warm | Built, measured live |
+
+GLiNER runs only where the predictor learnt, from recorded sessions, that an argument came from prose. It
+only learns from values that are new to the session, so `repo=uv` showing up on every page isn't mistaken for
+an extracted value. JSON fields and URLs stay on regex, which is exact. Turn it on with
+`predictor.sie_entities: true`; without SIE it simply has no opinion and the other sources carry on.
 
 The classifier runs once per tool list, in the background, so it never adds latency to a call. Scored on all
 94 tools of GitHub's official MCP server, with GitHub's own annotations hidden:
@@ -72,8 +78,8 @@ Reproduce with `uv run specproxy eval-classifier -c specproxy.yaml`.
 
 | | |
 |---|---|
-| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · offline replay with the oracle ceiling · SIE reranker and read-only classifier · 47 tests against real MCP server processes |
-| **Not built yet** | Launching early calls in `on` mode (the cache already serves hits; nothing fills it yet) · lossless re-run check · GLiNER · live dashboard |
+| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · offline replay with the oracle ceiling · SIE reranker, GLiNER argument extraction and read-only classifier · 51 tests against real MCP server processes |
+| **Not built yet** | Launching early calls in `on` mode (the cache already serves hits; nothing fills it yet) · lossless re-run check · live dashboard |
 
 ## Quick start
 
@@ -130,7 +136,8 @@ results are redacted before they are stored.
 uv run specproxy analyze data/*.jsonl                       # calls, think gaps, oracle ceiling
 uv run specproxy replay  data/*.jsonl --predictor ngram     # baseline
 uv run specproxy replay  data/*.jsonl --predictor result    # result-aware
-uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml   # + SIE reranker
+uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --use entities  # + GLiNER
+uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --use both      # + GLiNER + reranker
 ```
 
 The **oracle ceiling** is `Σ min(think gap, tool time)`: no predictor can hide more than the call took, or more
