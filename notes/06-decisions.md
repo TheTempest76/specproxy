@@ -35,6 +35,15 @@
 - Args extracted with regex, not SIE's GLiNER extractor: issue numbers/URLs are structured; regex is exact and works on truncated JSON.
 - Prediction runs in a background task; stale predictions are dropped (`prediction_late`), never applied to the wrong step.
 
+## First live run against GitHub (2026-12-07)
+- Bug found only by the real server: GitHub's tools declare output schemas typed `["object", "null"]` or `oneOf`.
+  The SDK accepts them when we *receive* the list but rejects them when we *send* it on, so tools/list failed for
+  the whole proxy. Fix: `client_safe` drops an output schema whose top level is not `type: "object"` (the spec's
+  rule); name, description, input schema and annotations untouched. Analogy: a courier re-checks parcels at the
+  outbound door with stricter rules than the inbound one; we remove the one bad label instead of refusing the parcel.
+  Losslessness holds: results pass through unchanged; the client just skips validating structured output.
+- Smoke test (shadow mode, scratch ledger): 47 tools listed, list_issues on astral-sh/uv returned 16 KB through the proxy.
+
 ## SIE classifier (2026-12-06)
 - DeBERTa zero-shot (not gliclass) for read-only classification: measured 0 writes let through and 1 read blocked on
   94 GitHub tools; gliclass blocked 36 reads. Threshold 0.8.
