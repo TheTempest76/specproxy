@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="392" viewBox="0 0 1200 392" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+  <title>Read-only classifiers on GitHub's 94 MCP tools. Writes let through: rules only 3, DeBERTa 0, rules plus DeBERTa 0, gliclass 0. Reads blocked: 5, 1, 6, 36.</title>
+  <rect width="1200" height="392" rx="16" fill="#F6F5F0"/>
+
+  <!-- shipped row highlight -->
+  <rect x="24" y="200" width="1152" height="44" rx="8" fill="#ECEAE2"/>
+
+  <!-- row labels -->
+  <g font-size="16" fill="#14213D">
+    <text x="40" y="128">Rules only</text>
+    <text x="40" y="178">DeBERTa alone</text>
+    <text x="40" y="228" font-weight="700">Rules + DeBERTa (ships)</text>
+    <text x="40" y="278">gliclass alone</text>
+  </g>
+
+  <!-- Panel A: writes let through (10 px per tool) -->
+  <text x="320" y="56" font-size="17" font-weight="700" fill="#14213D">Writes let through</text>
+  <text x="320" y="78" font-size="13" fill="#4A5568">the dangerous mistake: a write could run early</text>
+  <line x1="320" y1="98" x2="320" y2="294" stroke="#4A5568" stroke-width="1.5"/>
+  <g fill="#A24A00">
+    <rect x="320" y="111" width="30" height="24" rx="4"/>
+  </g>
+  <g font-size="15" font-weight="600" fill="#14213D">
+    <text x="358" y="128">3</text>
+    <text x="328" y="178">0</text>
+    <text x="328" y="228">0</text>
+    <text x="328" y="278">0</text>
+  </g>
+
+  <!-- Panel B: reads blocked (10 px per tool) -->
+  <text x="760" y="56" font-size="17" font-weight="700" fill="#14213D">Reads blocked</text>
+  <text x="760" y="78" font-size="13" fill="#4A5568">costs speed only: the call just isn't run early</text>
+  <line x1="760" y1="98" x2="760" y2="294" stroke="#4A5568" stroke-width="1.5"/>
+  <g fill="#14213D">
+    <rect x="760" y="111" width="50" height="24" rx="4"/>
+    <rect x="760" y="161" width="10" height="24" rx="4"/>
+    <rect x="760" y="211" width="60" height="24" rx="4"/>
+    <rect x="760" y="261" width="360" height="24" rx="4"/>
+  </g>
+  <g font-size="15" font-weight="600" fill="#14213D">
+    <text x="818" y="128">5</text>
+    <text x="778" y="178">1</text>
+    <text x="828" y="228">6</text>
+    <text x="1128" y="278">36</text>
+  </g>
+
+  <text x="40" y="336" font-size="14" fill="#4A5568">94 tools on GitHub's official MCP server. Each classifier sees only names and descriptions; scored against GitHub's own read-only annotations. Same scale in both panels.</text>
+  <text x="40" y="360" font-size="14" fill="#4A5568">The 3 writes rules miss: dismiss_notification, mark_all_notifications_read, request_copilot_review. Their names sound like reads.</text>
+</svg>

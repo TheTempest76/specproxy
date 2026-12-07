@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+  <title>SpecProxy sits between an MCP agent and its tool servers: router, predictor, eligibility gate, speculative cache, SIE models and an audit ledger.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#A24A00"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="500" rx="16" fill="#F6F5F0"/>
+
+  <!-- Agent -->
+  <rect x="40" y="120" width="220" height="260" rx="14" fill="#ECEAE2"/>
+  <text x="64" y="232" font-size="24" font-weight="700" fill="#14213D">Agent</text>
+  <g font-size="15" fill="#4A5568">
+    <text x="64" y="262">Claude Code, Cursor,</text>
+    <text x="64" y="284">Antigravity, or any</text>
+    <text x="64" y="306">MCP client</text>
+  </g>
+
+  <!-- Agent <-> proxy -->
+  <g stroke="#A24A00" stroke-width="2.5">
+    <line x1="266" y1="232" x2="322" y2="232" marker-end="url(#a)"/>
+    <line x1="322" y1="272" x2="266" y2="272" marker-end="url(#a)"/>
+  </g>
+  <g font-size="13" fill="#4A5568" text-anchor="middle">
+    <text x="295" y="222">call</text>
+    <text x="295" y="292">result</text>
+  </g>
+
+  <!-- SpecProxy -->
+  <rect x="330" y="60" width="540" height="380" rx="16" fill="#0F1B2D"/>
+  <text x="360" y="104" font-size="26" font-weight="700" fill="#F5A524">SpecProxy</text>
+  <text x="360" y="130" font-size="15" fill="#BFC9D9">Looks like one MCP server to the agent</text>
+  <g font-size="14" fill="#BFC9D9">
+    <rect x="360" y="150" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="376" y="182" font-size="17" font-weight="700" fill="#F6F5F0">Router</text>
+    <text x="376" y="208">forwards every</text><text x="376" y="228">real call unchanged</text>
+
+    <rect x="530" y="150" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="546" y="182" font-size="17" font-weight="700" fill="#F6F5F0">Predictor</text>
+    <text x="546" y="208">guesses the next</text><text x="546" y="228">call from the</text><text x="546" y="248">last result</text>
+
+    <rect x="700" y="150" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="716" y="182" font-size="17" font-weight="700" fill="#F6F5F0">Eligibility</text>
+    <text x="716" y="208">read-only calls</text><text x="716" y="228">only; deny by</text><text x="716" y="248">default</text>
+
+    <rect x="360" y="284" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="376" y="316" font-size="17" font-weight="700" fill="#F6F5F0">Spec cache</text>
+    <text x="376" y="342">exact match,</text><text x="376" y="362">single use, TTL</text>
+
+    <rect x="530" y="284" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="546" y="316" font-size="17" font-weight="700" fill="#F6F5F0">SIE models</text>
+    <text x="546" y="342">reranker + safety</text><text x="546" y="362">classifier on</text><text x="546" y="382">Superlinked</text>
+
+    <rect x="700" y="284" width="156" height="120" rx="10" fill="#1A2A42"/>
+    <text x="716" y="316" font-size="17" font-weight="700" fill="#F6F5F0">Ledger</text>
+    <text x="716" y="342">audit log of every</text><text x="716" y="362">call, secrets</text><text x="716" y="382">redacted</text>
+  </g>
+
+  <!-- proxy <-> upstreams -->
+  <g stroke="#A24A00" stroke-width="2.5">
+    <line x1="876" y1="232" x2="932" y2="232" marker-end="url(#a)"/>
+    <line x1="932" y1="272" x2="876" y2="272" marker-end="url(#a)"/>
+  </g>
+  <g font-size="13" fill="#4A5568" text-anchor="middle">
+    <text x="905" y="222">call</text>
+    <text x="905" y="292">result</text>
+  </g>
+
+  <!-- Upstreams -->
+  <text x="940" y="104" font-size="15" font-weight="700" fill="#4A5568">Tool servers (MCP)</text>
+  <rect x="940" y="120" width="220" height="76" rx="12" fill="#ECEAE2"/>
+  <text x="960" y="152" font-size="18" font-weight="700" fill="#14213D">GitHub</text>
+  <text x="960" y="176" font-size="14" fill="#4A5568">issues, PRs, code</text>
+  <rect x="940" y="212" width="220" height="76" rx="12" fill="#ECEAE2"/>
+  <text x="960" y="244" font-size="18" font-weight="700" fill="#14213D">fetch</text>
+  <text x="960" y="268" font-size="14" fill="#4A5568">web pages</text>
+  <rect x="941" y="305" width="218" height="74" rx="12" fill="none" stroke="#BFC9D9" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="960" y="336" font-size="18" font-weight="700" fill="#4A5568">any MCP server</text>
+  <text x="960" y="360" font-size="14" fill="#4A5568">over stdio</text>
+
+  <text x="600" y="478" font-size="15" fill="#4A5568" text-anchor="middle">Every result comes from the real tool server. A hit is just the same result, fetched a moment earlier.</text>
+</svg>

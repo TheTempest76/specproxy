@@ -1,14 +1,22 @@
-mode: off            # off | shadow | on
-ledger_dir: data     # git-ignored; one JSONL file per proxy run
+mode: off            # off: record only | shadow: predict and log, never run early | on: serve hits
+ledger_dir: data     # git-ignored; one JSONL file per proxy run (use an absolute path for Claude Code)
+recording:
+  record_results: true     # store redacted result text; the result-aware predictor needs it
+  max_result_chars: 20000
+predictor:
+  kind: result             # ngram | result
+  train_ledgers: []        # recorded ledgers to learn from, exact paths, e.g. ["data/ledger-20261207-153419.jsonl"]
+  sie_rerank: false        # reorder guesses with the SIE reranker (sends redacted results to SIE)
 speculation:
   max_parallel: 2
   ttl_seconds: 30
   lossless_check_rate: 0.2
 upstreams:
   - name: github
-    command: npx
-    args: ["-y", "@modelcontextprotocol/server-github"]
-    env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}   # interpolated, never logged
+    # GitHub's official MCP server (annotates readOnlyHint). Needs Docker running.
+    command: docker
+    args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"]
+    env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}   # interpolated from the env, never logged
     trusted: true
   - name: fetch
     command: uvx
@@ -16,6 +24,6 @@ upstreams:
     trusted: true
 eligibility:
   blocklist_patterns: ["create", "update", "delete", "merge", "push", "write", "send", "comment", "add_", "remove", "close"]
-  allowlist_tools: []
-sie:                 # Superlinked SIE (not wired yet: the stub heuristics run until it is)
+  allowlist_tools: ["fetch"]   # mcp-server-fetch doesn't annotate readOnlyHint; fetching a URL is a read
+sie:                 # Superlinked SIE; without a key, local heuristics stand in
   api_key: "${SIE_API_KEY}"   # set the SIE_API_KEY env var; never paste the key here

@@ -35,6 +35,17 @@
 - Args extracted with regex, not SIE's GLiNER extractor: issue numbers/URLs are structured; regex is exact and works on truncated JSON.
 - Prediction runs in a background task; stale predictions are dropped (`prediction_late`), never applied to the wrong step.
 
+## README and diagrams (2026-12-07)
+- README rewritten for people meeting the project for the first time: problem, how it works, safety, models,
+  measured classifier results, honest status (`on` serves hits but nothing launches early calls yet), setup.
+- Diagrams are hand-written SVGs in `docs/images/` (timeline, architecture, eligibility gate, classifier
+  results) in the deck's palette, with system fonts, because GitHub renders README SVGs as images and can't
+  load web fonts. Each sits on its own light background so it reads in GitHub's dark mode too.
+- Classifier chart is two panels on the same scale, not one chart with two colours: "writes let through" and
+  "reads blocked" are different kinds of mistake, so they shouldn't share bars. Analogy: two thermometers
+  side by side, not one with two liquids.
+- Example config updated to match reality (official GitHub server via Docker, `recording`, `predictor`, SIE).
+
 ## First live run against GitHub (2026-12-07)
 - Bug found only by the real server: GitHub's tools declare output schemas typed `["object", "null"]` or `oneOf`.
   The SDK accepts them when we *receive* the list but rejects them when we *send* it on, so tools/list failed for

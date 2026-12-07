@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="330" viewBox="0 0 1200 330" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+  <title>A predicted call runs early only if it passes every gate: not blocklisted, known read-only, and not vetoed by the SIE classifier.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#14213D"/>
+    </marker>
+    <marker id="n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4A5568"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="330" rx="16" fill="#F6F5F0"/>
+
+  <g font-size="14" fill="#4A5568">
+    <rect x="40" y="50" width="200" height="116" rx="12" fill="#ECEAE2"/>
+    <text x="58" y="84" font-size="18" font-weight="700" fill="#14213D">Predicted call</text>
+    <text x="58" y="110">from the predictor,</text><text x="58" y="130">after each result</text>
+
+    <rect x="270" y="50" width="200" height="116" rx="12" fill="#ECEAE2"/>
+    <text x="288" y="84" font-size="18" font-weight="700" fill="#14213D">Not blocklisted</text>
+    <text x="288" y="110">no create, update,</text><text x="288" y="130">delete, merge… in its</text><text x="288" y="150">name or description</text>
+
+    <rect x="500" y="50" width="200" height="116" rx="12" fill="#ECEAE2"/>
+    <text x="518" y="84" font-size="18" font-weight="700" fill="#14213D">Known read-only</text>
+    <text x="518" y="110">allowlisted, or a</text><text x="518" y="130">trusted server says</text><text x="518" y="150">readOnlyHint</text>
+
+    <rect x="730" y="50" width="200" height="116" rx="12" fill="#ECEAE2"/>
+    <text x="748" y="84" font-size="18" font-weight="700" fill="#14213D">No SIE veto</text>
+    <text x="748" y="110">DeBERTa is at least</text><text x="748" y="130">80% sure the tool</text><text x="748" y="150">only reads</text>
+
+    <rect x="960" y="50" width="200" height="116" rx="12" fill="#F5A524"/>
+    <text x="978" y="84" font-size="18" font-weight="700" fill="#0F1B2D">Runs early</text>
+    <text x="978" y="110" fill="#3A2A10">result cached; served</text><text x="978" y="130" fill="#3A2A10">only on an exact</text><text x="978" y="150" fill="#3A2A10">match, once</text>
+  </g>
+
+  <g stroke="#14213D" stroke-width="2.5">
+    <line x1="242" y1="108" x2="267" y2="108" marker-end="url(#a)"/>
+    <line x1="472" y1="108" x2="497" y2="108" marker-end="url(#a)"/>
+    <line x1="702" y1="108" x2="727" y2="108" marker-end="url(#a)"/>
+    <line x1="932" y1="108" x2="957" y2="108" marker-end="url(#a)"/>
+  </g>
+
+  <g stroke="#4A5568" stroke-width="2">
+    <line x1="370" y1="168" x2="370" y2="226" marker-end="url(#n)"/>
+    <line x1="600" y1="168" x2="600" y2="226" marker-end="url(#n)"/>
+    <line x1="830" y1="168" x2="830" y2="226" marker-end="url(#n)"/>
+  </g>
+  <g font-size="13" font-weight="600" fill="#4A5568">
+    <text x="378" y="202">no</text><text x="608" y="202">no</text><text x="838" y="202">no</text>
+  </g>
+
+  <rect x="270" y="230" width="660" height="72" rx="12" fill="#14213D"/>
+  <text x="292" y="261" font-size="17" font-weight="700" fill="#F6F5F0">Never runs early: waits for the agent to ask.</text>
+  <text x="292" y="285" font-size="14" fill="#BFC9D9">When the agent does call it, that server's cache is cleared first, so nothing stale is ever served.</text>
+</svg>

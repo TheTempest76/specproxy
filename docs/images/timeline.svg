@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+  <title>Today the model and the tool take turns waiting; with SpecProxy the likely next call runs during the model's thinking time.</title>
+  <rect width="1200" height="420" rx="16" fill="#F6F5F0"/>
+
+  <!-- Today -->
+  <text x="40" y="52" font-size="20" font-weight="700" fill="#14213D">Today</text>
+  <text x="40" y="98" font-size="15" fill="#4A5568">Model</text>
+  <text x="40" y="144" font-size="15" fill="#4A5568">Tool</text>
+  <g font-size="15" font-weight="600" text-anchor="middle">
+    <rect x="130" y="74" width="160" height="34" rx="6" fill="#14213D"/><text x="210" y="96" fill="#F6F5F0">think</text>
+    <rect x="290" y="120" width="200" height="34" rx="6" fill="#F5A524"/><text x="390" y="142" fill="#0F1B2D">waiting on the tool</text>
+    <rect x="490" y="74" width="160" height="34" rx="6" fill="#14213D"/><text x="570" y="96" fill="#F6F5F0">think</text>
+    <rect x="650" y="120" width="200" height="34" rx="6" fill="#F5A524"/><text x="750" y="142" fill="#0F1B2D">waiting on the tool</text>
+    <rect x="850" y="74" width="160" height="34" rx="6" fill="#14213D"/><text x="930" y="96" fill="#F6F5F0">think</text>
+  </g>
+  <text x="1022" y="96" font-size="15" font-weight="600" fill="#14213D">done</text>
+
+  <!-- With SpecProxy -->
+  <text x="40" y="214" font-size="20" font-weight="700" fill="#14213D">With SpecProxy</text>
+  <text x="40" y="262" font-size="15" fill="#4A5568">Model</text>
+  <text x="40" y="308" font-size="15" fill="#4A5568">Tool</text>
+  <g font-size="15" font-weight="600" text-anchor="middle">
+    <rect x="130" y="238" width="160" height="34" rx="6" fill="#14213D"/><text x="210" y="260" fill="#F6F5F0">think</text>
+    <rect x="290" y="238" width="8" height="34" rx="2" fill="#A24A00"/>
+    <rect x="298" y="238" width="160" height="34" rx="6" fill="#14213D"/><text x="378" y="260" fill="#F6F5F0">think</text>
+    <rect x="458" y="238" width="8" height="34" rx="2" fill="#A24A00"/>
+    <rect x="466" y="238" width="160" height="34" rx="6" fill="#14213D"/><text x="546" y="260" fill="#F6F5F0">think</text>
+    <rect x="291.5" y="285.5" width="157" height="31" rx="6" fill="#F6F5F0" stroke="#A24A00" stroke-width="2.5" stroke-dasharray="7 5"/><text x="370" y="306" fill="#A24A00">runs early</text>
+    <rect x="459.5" y="285.5" width="157" height="31" rx="6" fill="#F6F5F0" stroke="#A24A00" stroke-width="2.5" stroke-dasharray="7 5"/><text x="538" y="306" fill="#A24A00">runs early</text>
+  </g>
+  <text x="638" y="260" font-size="15" font-weight="600" fill="#14213D">done</text>
+  <text x="294" y="230" font-size="13" fill="#A24A00">instant hit</text>
+
+  <!-- Saved -->
+  <g stroke="#BFC9D9" stroke-width="1.5" stroke-dasharray="3 4">
+    <line x1="1010" y1="70" x2="1010" y2="372"/>
+    <line x1="626" y1="236" x2="626" y2="372"/>
+  </g>
+  <g stroke="#A24A00" stroke-width="2.5" fill="none">
+    <line x1="630" y1="362" x2="1006" y2="362"/>
+    <polyline points="640,354 630,362 640,370"/>
+    <polyline points="996,354 1006,362 996,370"/>
+  </g>
+  <text x="818" y="394" font-size="16" font-weight="700" fill="#A24A00" text-anchor="middle">time saved: the tool waits are gone</text>
+</svg>
