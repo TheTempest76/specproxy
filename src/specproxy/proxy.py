@@ -40,6 +40,22 @@ class Route:
     tool: types.Tool  # as exposed to the client (public name)
 
 
+def client_safe(tool: types.Tool) -> types.Tool:
+    """Drop an ``output_schema`` the SDK's server side would reject; keep everything else.
+
+    The client side accepts tools loosely, the server side re-validates strictly: GitHub's server sends
+    output schemas typed ``["object", "null"]`` or ``oneOf``, which would fail the whole tools/list.
+    Without an output schema the client just skips validating structured content; results are unchanged.
+    """
+    schema = tool.output_schema
+    if schema is None:
+        return tool
+    dumped = schema if isinstance(schema, dict) else schema.model_dump(by_alias=True, exclude_none=True)
+    if dumped.get("type") == "object":  # the spec requires a top-level object schema
+        return tool
+    return tool.model_copy(update={"output_schema": None})
+
+
 def build_routes(tools_by_upstream: dict[str, list[types.Tool]]) -> dict[str, tuple[str, str, types.Tool]]:
     """Aggregate tools: keep names unless they collide, then prefix ``<upstream>__``.
 
@@ -129,7 +145,7 @@ class Proxy:
             cursor = None
             while True:
                 page = await up.client.list_tools(cursor=cursor)
-                tools += page.tools
+                tools += [client_safe(t) for t in page.tools]
                 cursor = page.next_cursor
                 if not cursor:
                     break

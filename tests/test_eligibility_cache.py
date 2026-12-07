@@ -217,3 +217,15 @@ def test_classifier_eval_counts_false_safe_as_writes_let_through():
     assert truth_read_only(tools[2]) is None  # unannotated: no ground truth, skipped
     [s] = score_tools(tools, {"x": {"get_a": True, "write_b": True, "plain": True}})
     assert (s.total, s.correct, s.false_safe, s.false_unsafe) == (2, 1, ["write_b"], [])
+
+
+def test_client_safe_drops_only_non_object_output_schema():
+    """GitHub's server sends output schemas typed ["object", "null"]; the SDK's server side rejects them."""
+    import mcp_types as types
+    from specproxy.proxy import client_safe
+    bad = types.Tool.model_construct(name="get_me", description="d", input_schema={"type": "object"},
+                                     output_schema={"type": ["object", "null"]})
+    fixed = client_safe(bad)
+    assert fixed.output_schema is None and fixed.name == "get_me" and fixed.input_schema == {"type": "object"}
+    good = types.Tool(name="t", input_schema={"type": "object"}, output_schema={"type": "object"})
+    assert client_safe(good) is good
