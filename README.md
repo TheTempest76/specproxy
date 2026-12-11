@@ -49,6 +49,9 @@ descriptions and annotations unchanged. Every real call is forwarded as is. Afte
 | Fail open | Any error in prediction, cache or speculation falls back to a normal forwarded call. |
 | Secrets stay out | Tokens and keys are redacted from the ledger before anything is written. |
 
+One limit: an early result can be up to 30 seconds old when it is used (`ttl_seconds`). Writes through SpecProxy
+clear the cache, but a change made by *someone else* in that window is not noticed. Lower the TTL to shrink it.
+
 ## Small models, only where rules fail
 
 All models run on [Superlinked's inference engine (SIE)](https://superlinked.com/docs).
