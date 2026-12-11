@@ -30,6 +30,20 @@ class Candidate:
     score: float
 
 
+def _recent(calls: list[Call], arg: str):
+    """The last value the session used for an argument of this name, or None."""
+    return next((c.args[arg] for c in reversed(calls) if arg in c.args), None)
+
+
+def _like(value, example):
+    """``value`` as the type the tool was seen to take (``"12"`` <-> ``12``)."""
+    if isinstance(example, str) and not isinstance(value, str):
+        return str(value)
+    if isinstance(example, int) and isinstance(value, str) and value.isdigit():
+        return int(value)
+    return value
+
+
 class Predictor(Protocol):
     def predict(self, history: list[Call], k: int) -> list[Candidate]:
         """Up to ``k`` most likely next calls given the session so far."""
@@ -137,13 +151,18 @@ def extract_values(result: str, source: str) -> list:
     return out
 
 
-class ResultAwarePredictor:
-    """Fills the next call's arguments from the last result.
+LOOKBACK = 6  # how many calls back an argument may have come from
+CARRY = 0.9  # an argument is carried over (owner, repo) only if it nearly always repeats its last value
 
-    Training learns, for each (previous tool -> next tool, argument), which field of the previous
-    result the argument value came from (e.g. ``list_issues`` result ``"number"`` -> ``get_issue.issue_number``).
-    Prediction extracts those fields from the live result, in order, and builds calls from them.
-    Other arguments are copied from earlier calls in the session (owner/repo) or the most common value.
+
+class ResultAwarePredictor:
+    """Fills the next call's arguments from recent results.
+
+    Training learns, for each (previous tool -> next tool):
+    - which argument came out of which earlier result, e.g. ``issue_read.issue_number`` from the ``"number"``
+      field of the last ``list_issues``, even when other calls happened in between (open the next item);
+    - which arguments are carried over from the previous calls (owner, repo);
+    - the remaining arguments as whole patterns (``method=get_comments, perPage=50``), most common first.
     Arguments that came from prose (a file path in a README, a package name on a web page) are learnt as
     ``entity:<label>`` sources and, given ``entities``, extracted live with GLiNER on SIE.
     Falls back to the n-gram baseline when it has nothing to say. SIE, if given, reorders the candidates.
@@ -156,42 +175,59 @@ class ResultAwarePredictor:
         self.entities = entities
         self.per_tool = per_tool
         self._next_tool: dict[str, Counter] = defaultdict(Counter)
+        # (previous tool, next tool, argument) -> Counter of (tool whose result held it, source)
         self._sources: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
-        self._templates: dict[str, Counter] = defaultdict(Counter)
-        self._template_args: dict[tuple[str, str], dict] = {}
+        # (previous tool, next tool, argument) -> [times equal to its last value, times it had one]
+        self._carried: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
+        self._args_seen: dict[tuple[str, str], list[dict]] = defaultdict(list)
 
     def train(self, sessions: list[list[Call]]) -> None:
-        """Learn tool transitions, argument templates and argument sources."""
+        """Learn tool transitions, argument sources, carried arguments and argument patterns."""
         self.ngram.train(sessions)
         for calls in sessions:
             seen: set[str] = set()  # string argument values the session has used so far
             for i, nxt in enumerate(calls):
-                tkey = canonical_json(nxt.args)
-                self._templates[nxt.tool][tkey] += 1
-                self._template_args[(nxt.tool, tkey)] = nxt.args
                 if i > 0:
-                    prev = calls[i - 1]
-                    self._next_tool[prev.tool][nxt.tool] += 1
-                    if prev.result:
-                        for arg, val in nxt.args.items():
-                            srcs = find_sources(prev.result, val)
-                            if not srcs and (src := prose_source(prev.result, arg, val, seen)):
-                                srcs = {src}
-                            for src in srcs:
-                                self._sources[(prev.tool, nxt.tool, arg)][src] += 1
+                    prev = calls[i - 1].tool
+                    self._next_tool[prev][nxt.tool] += 1
+                    self._args_seen[(prev, nxt.tool)].append(nxt.args)
+                    for arg, val in nxt.args.items():
+                        where = (prev, nxt.tool, arg)
+                        for src in self._find(calls[max(0, i - LOOKBACK):i], arg, val, seen):
+                            self._sources[where][src] += 1
+                        last = _recent(calls[:i], arg)
+                        if last is not None:
+                            self._carried[where][0] += last == val
+                            self._carried[where][1] += 1
                 seen.update(v for v in nxt.args.values() if isinstance(v, str))
+
+    @staticmethod
+    def _find(earlier: list[Call], arg: str, val, seen: set[str]) -> set[tuple[str, str]]:
+        """Where ``val`` came from: the nearest earlier result holding it."""
+        for c in reversed(earlier):
+            if not c.result:
+                continue
+            srcs = find_sources(c.result, val)
+            if not srcs and (prose := prose_source(c.result, arg, val, seen)):
+                srcs = {prose}
+            if srcs:
+                return {(c.tool, s) for s in srcs}
+        return set()
 
     def predict(self, history: list[Call], k: int) -> list[Candidate]:
         if not history:
             return []
         last = history[-1]
+        done = {c.key for c in history}
         cands: dict[tuple[str, str], Candidate] = {}
         nexts = self._next_tool.get(last.tool)
-        if last.result and nexts:
+        if nexts:
             total = sum(nexts.values())
             for tool, n in nexts.most_common():
-                for j, args in enumerate(self._fill(tool, last, history)):
-                    c = Candidate(Call(tool, args), (n / total) * (0.8 ** j))
+                for args, share in self._fill(tool, history):
+                    c = Candidate(Call(tool, args), n / total * share)
+                    if c.call.key in done:
+                        continue
                     if c.call.key not in cands or cands[c.call.key].score < c.score:
                         cands[c.call.key] = c
         for c in self.ngram.predict(history, k):  # baseline as a weaker fallback
@@ -199,33 +235,47 @@ class ResultAwarePredictor:
         ranked = sorted(cands.values(), key=lambda c: -c.score)
         return self._rerank(last, ranked, k)
 
-    def _fill(self, tool: str, last: Call, history: list[Call]) -> list[dict]:
-        """Candidate argument dicts for ``tool``, the result-fed argument varying, best first."""
+    def _fill(self, tool: str, history: list[Call]) -> list[tuple[dict, float]]:
+        """Candidate arguments for ``tool`` with a weight each: every likely pattern x the next few values."""
+        prev = history[-1].tool
+        seen_args = self._args_seen[(prev, tool)]
         sourced = {}
-        for (p, t, arg), srcs in self._sources.items():
-            if p != last.tool or t != tool:
-                continue
-            usable = [(s, n) for s, n in srcs.most_common() if self.entities or not s.startswith("entity:")]
+        for name in {n for a in seen_args for n in a}:
+            carried, had = self._carried.get((prev, tool, name), (0, 0))
+            if had and carried / had >= CARRY:
+                continue  # owner/repo: the session's own last value, not something to look up
+            usable = [(src, n) for src, n in self._sources.get((prev, tool, name), Counter()).most_common()
+                      if self.entities or not src[1].startswith("entity:")]
             if usable:  # without GLiNER, a prose source can't be read: fall back to the next-best source
-                sourced[arg] = usable[0][0]
-        templates = self._templates.get(tool)
-        if not sourced or not templates:
+                sourced[name] = usable[0]
+        if not sourced:
             return []
-        template = self._template_args[(tool, templates.most_common(1)[0][0])]
-        arg, src = max(sourced.items(), key=lambda kv: self._sources[(last.tool, tool, kv[0])][kv[1]])
-        base = {}
-        for name, default in template.items():
-            if name == arg:
+        arg, ((src_tool, src), _) = max(sourced.items(), key=lambda kv: kv[1][1])
+        origin = next((c for c in reversed(history) if c.tool == src_tool and c.result), None)
+        if origin is None:
+            return []
+        # Patterns: the other arguments, with carried ones replaced by this session's value.
+        patterns: Counter = Counter()
+        examples: dict[str, dict] = {}
+        for a in seen_args:
+            if arg not in a:
                 continue
-            recent = next((c.args[name] for c in reversed(history) if name in c.args), None)
-            base[name] = recent if recent is not None else default
+            base = {}
+            for name, val in a.items():
+                carried, had = self._carried.get((prev, tool, name), (0, 0))
+                recent = _recent(history, name)
+                if name != arg:
+                    base[name] = recent if recent is not None and had and carried / had >= CARRY else val
+            key = canonical_json(base)
+            patterns[key] += 1
+            examples[key] = base
+        example = next(a[arg] for a in seen_args if arg in a)
+        used = {canonical_json(c.args) for c in history if c.tool == tool}
         out = []
-        for v in self._values(last.result or "", src)[:self.per_tool]:
-            if isinstance(template.get(arg), str) and not isinstance(v, str):
-                v = str(v)
-            elif isinstance(template.get(arg), int) and isinstance(v, str) and v.isdigit():
-                v = int(v)
-            out.append({**base, arg: v})
+        values = [_like(v, example) for v in self._values(origin.result or "", src)]
+        for key, n in patterns.most_common(2):
+            fresh = [a for v in values if canonical_json(a := {**examples[key], arg: v}) not in used]
+            out += [(a, n / len(seen_args) * 0.8 ** j) for j, a in enumerate(fresh[:self.per_tool])]
         return out
 
     def _values(self, result: str, src: str) -> list:

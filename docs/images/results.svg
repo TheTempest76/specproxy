@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="492" viewBox="0 0 1200 492" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif">
+  <title>Seconds the agent waited, without and with SpecProxy. Issue triage: 22.6 to 13.7; Pull request review: 6.2 to 2.6; Recent commits: 5.1 to 2.6; Issue search: 7.2 to 6.3; Release notes: 4.3 to 4.4.</title>
+  <rect width="1200" height="492" rx="16" fill="#F6F5F0"/>
+  <text x="40" y="50" font-size="20" font-weight="700" fill="#14213D">Seconds the agent spent waiting, by kind of task</text>
+  <rect x="40" y="70" width="14" height="14" rx="3" fill="#A9AFBD"/><text x="62" y="82" font-size="14" fill="#4A5568">without SpecProxy</text>
+  <rect x="210" y="70" width="14" height="14" rx="3" fill="#A24A00"/><text x="232" y="82" font-size="14" fill="#4A5568">with SpecProxy</text>
+  <line x1="260" y1="104" x2="260" y2="468" stroke="#4A5568" stroke-width="1.5"/>
+  <text x="40" y="137" font-size="16" font-weight="600" fill="#14213D">Issue triage</text><text x="40" y="157" font-size="13" fill="#4A5568">10 sessions</text>
+  <rect x="260" y="116" width="768" height="24" rx="4" fill="#A9AFBD"/><text x="1038" y="133" font-size="15" font-weight="600" fill="#14213D">22.6 s</text>
+  <rect x="260" y="144" width="466" height="24" rx="4" fill="#A24A00"/><text x="736" y="161" font-size="15" font-weight="600" fill="#14213D">13.7 s · 39% less</text>
+  <text x="40" y="209" font-size="16" font-weight="600" fill="#14213D">Pull request review</text><text x="40" y="229" font-size="13" fill="#4A5568">3 sessions</text>
+  <rect x="260" y="188" width="211" height="24" rx="4" fill="#A9AFBD"/><text x="481" y="205" font-size="15" font-weight="600" fill="#14213D">6.2 s</text>
+  <rect x="260" y="216" width="88" height="24" rx="4" fill="#A24A00"/><text x="358" y="233" font-size="15" font-weight="600" fill="#14213D">2.6 s · 58% less</text>
+  <text x="40" y="281" font-size="16" font-weight="600" fill="#14213D">Recent commits</text><text x="40" y="301" font-size="13" fill="#4A5568">2 sessions</text>
+  <rect x="260" y="260" width="173" height="24" rx="4" fill="#A9AFBD"/><text x="443" y="277" font-size="15" font-weight="600" fill="#14213D">5.1 s</text>
+  <rect x="260" y="288" width="88" height="24" rx="4" fill="#A24A00"/><text x="358" y="305" font-size="15" font-weight="600" fill="#14213D">2.6 s · 49% less</text>
+  <text x="40" y="353" font-size="16" font-weight="600" fill="#14213D">Issue search</text><text x="40" y="373" font-size="13" fill="#4A5568">2 sessions</text>
+  <rect x="260" y="332" width="245" height="24" rx="4" fill="#A9AFBD"/><text x="515" y="349" font-size="15" font-weight="600" fill="#14213D">7.2 s</text>
+  <rect x="260" y="360" width="214" height="24" rx="4" fill="#A24A00"/><text x="484" y="377" font-size="15" font-weight="600" fill="#14213D">6.3 s · 12% less</text>
+  <text x="40" y="425" font-size="16" font-weight="600" fill="#14213D">Release notes</text><text x="40" y="445" font-size="13" fill="#4A5568">3 sessions</text>
+  <rect x="260" y="404" width="146" height="24" rx="4" fill="#A9AFBD"/><text x="416" y="421" font-size="15" font-weight="600" fill="#14213D">4.3 s</text>
+  <rect x="260" y="432" width="150" height="24" rx="4" fill="#A24A00"/><text x="420" y="449" font-size="15" font-weight="600" fill="#14213D">4.4 s · no change</text>
+</svg>

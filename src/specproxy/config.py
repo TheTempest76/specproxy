@@ -16,8 +16,8 @@ DEFAULT_BLOCKLIST = ["create", "update", "delete", "merge", "push", "write", "se
 
 
 class SpeculationConfig(BaseModel):
-    max_parallel: int = 2           # speculative calls in flight at once
-    min_score: float = 0.15         # don't launch guesses the predictor is less sure of than this
+    max_parallel: int = 4           # speculative calls in flight at once
+    min_score: float = 0.25         # don't launch guesses the predictor is less sure of than this
     ttl_seconds: float = 30
     lossless_check_rate: float = 0.2
 
@@ -25,7 +25,7 @@ class SpeculationConfig(BaseModel):
 class PredictorConfig(BaseModel):
     kind: Literal["ngram", "result"] = "ngram"   # result: learns which result field feeds the next call
     order: int = 2
-    k: int = 2                      # candidates considered per step
+    k: int = 4                      # candidates considered per step
     train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
     sie_rerank: bool = False        # reorder candidates with the SIE reranker (measure with replay first)
     sie_entities: bool = False      # pull arguments out of prose results with GLiNER on SIE
@@ -65,7 +65,7 @@ class EligibilityConfig(BaseModel):
 class Config(BaseModel):
     mode: Literal["off", "shadow", "on"] = "off"
     ledger_dir: str = "data"
-    startup_timeout_s: float = 20   # per upstream; one that isn't up by then is skipped
+    startup_timeout_s: float = 10   # per upstream, one after another; Claude Code gives up after 30 s in total
     speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
     predictor: PredictorConfig = Field(default_factory=PredictorConfig)
     sie: SIEConfig = Field(default_factory=SIEConfig)

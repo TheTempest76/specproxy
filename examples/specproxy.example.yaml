@@ -1,4 +1,4 @@
-mode: off            # off: record only | shadow: predict and log, never run early | on: serve hits
+mode: off            # off: record only | shadow: predict and log, never run early | on: run guesses early
 ledger_dir: data     # git-ignored; one JSONL file per proxy run (use an absolute path for Claude Code)
 recording:
   record_results: true     # store redacted result text; the result-aware predictor needs it
@@ -9,7 +9,8 @@ predictor:
   sie_rerank: false        # reorder guesses with the SIE reranker (sends redacted results to SIE)
   sie_entities: false      # pull arguments out of prose results with GLiNER (sends redacted results to SIE)
 speculation:
-  max_parallel: 2
+  max_parallel: 4
+  min_score: 0.25
   ttl_seconds: 30
   lossless_check_rate: 0.2
 upstreams:

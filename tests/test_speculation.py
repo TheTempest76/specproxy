@@ -178,3 +178,62 @@ async def test_hanging_upstream_is_skipped(tmp_path):
 ])
 def test_only_plain_public_pages_are_fetched_early(url, ok):
     assert check_early_args({"url": url}).ok is ok
+
+
+def test_list_shaped_structured_content_reaches_older_clients():
+    import mcp_types as types
+    from specproxy.proxy import result_for
+    text = [types.TextContent(type="text", text="[1]")]
+    both = types.CallToolResult(content=text, structured_content=[1])
+    assert result_for(both, "2026-07-28") is both
+    old = result_for(both, "2025-11-25")
+    assert old.structured_content is None and old.content == text
+    only_data = result_for(types.CallToolResult(content=[], structured_content=[1]), "2025-11-25")
+    assert only_data.content[0].text == "[1]"      # nothing is lost
+    obj = types.CallToolResult(content=text, structured_content={"a": 1})
+    assert result_for(obj, "2025-11-25") is obj
+
+
+def test_predictor_opens_the_next_item_from_an_earlier_list():
+    from specproxy.predictor import ResultAwarePredictor
+
+    def session(repo, *nums):
+        listing = json.dumps([{"number": n} for n in nums])
+        return [Call("list_issues", {"repo": repo, "perPage": 5}, listing)] + [
+            Call("issue_read", {"repo": repo, "issue_number": n, "perPage": 50}, "body") for n in nums]
+    p = ResultAwarePredictor()
+    p.train([session("a", 1, 2, 3), session("b", 4, 5, 6)])
+    live = session("c", 7, 8, 9)
+    assert p.predict(live[:1], 3)[0].call.args == {"repo": "c", "issue_number": 7, "perPage": 50}
+    after_first = [c.call.args["issue_number"] for c in p.predict(live[:2], 2)]
+    assert after_first == [8, 9]                   # 7 is done; the list is two calls back
+
+
+def test_demo_schedule_keeps_the_recorded_rhythm():
+    from specproxy.demo import schedule
+    from specproxy.replay import RecordedCall
+    rec = lambda start, dur: RecordedCall("t", {}, None, dur, True, start=start)
+    # list; then two overlapping reads that both followed the list; then one after the second read
+    plan = schedule([rec(0, 1), rec(3, 1), rec(3.5, 2), rec(6, 1)])
+    assert plan == [(None, 0.0), (0, 2.0), (0, 2.5), (2, 0.5)]
+
+
+async def test_demo_runs_both_lanes_and_never_replays_a_write(tmp_path):
+    from specproxy.demo import Demo
+    from specproxy.replay import RecordedCall
+    cfg = on_cfg(tmp_path)
+    cfg.predictor.kind = "result"
+    rec = lambda start, tool, result, **a: RecordedCall(tool, a, None, 0.5, True, result, start)
+    s = lambda first: [rec(0, "list_items", json.dumps([{"id": first}])), rec(1.5, "get_item", "{}", id=first)]
+    write = [rec(0, "list_items", "[]"), rec(1, "delete_everything", "ok")]
+    demo = Demo(cfg, {"a": s("item-1"), "b": s("item-1"), "bad": write}, tmp_path / "out")
+    async with demo.connected():
+        assert [x["id"] for x in demo.info()["sessions"]] == ["a", "b"]
+        with pytest.raises(ValueError):
+            await demo.run("bad")
+        await demo.run("a")
+        end = demo.run_events[-1]
+        assert (end["kind"], end["same"], end["compared"]) == ("run_end", 2, 2)
+        blocked = await demo.guess_write()
+    assert "error" in blocked  # the fake server has none of GitHub's write tools
+    assert not any(c["tool"] == "delete_everything" for c in upstream_calls(tmp_path))

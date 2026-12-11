@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpecProxy live</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root { --navy:#0F1B2D; --ink:#14213D; --paper:#F6F5F0; --panel:#ECEAE2; --line:#D6D3C8; --amber:#F5A524;
+  --rust:#A24A00; --soft:#4A5568; --green:#1F6B3A; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--paper); color:var(--ink); font:18px/1.45 Inter,"Segoe UI",sans-serif; }
+main { max-width:1500px; margin:0 auto; padding:24px 32px 40px; }
+h1,h2,.num { font-family:"Space Grotesk","Segoe UI",sans-serif; font-weight:700; margin:0; }
+h1 { font-size:34px; } h2 { font-size:22px; }
+code,.mono { font-family:"JetBrains Mono",Consolas,monospace; font-size:.9em; }
+header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center; margin-bottom:18px; }
+header h1 { margin-right:auto; }
+button,select { font:inherit; padding:10px 16px; border-radius:8px; border:1.5px solid var(--ink);
+  background:transparent; color:var(--ink); }
+button { font-weight:600; cursor:pointer; }
+button.go { background:var(--ink); color:var(--paper); }
+button:disabled { opacity:.45; cursor:default; }
+button:focus-visible,select:focus-visible { outline:3px solid var(--amber); outline-offset:2px; }
+select { max-width:420px; }
+#status { color:var(--soft); margin:0 0 16px; min-height:1.45em; }
+.lane { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px 22px; margin-bottom:14px; }
+.lane.on { border:2px solid var(--ink); }
+.head { display:flex; align-items:baseline; gap:28px; margin-bottom:12px; }
+.head h2 { margin-right:auto; }
+.stat { text-align:right; color:var(--soft); font-size:16px; }
+.stat .num { font-size:34px; color:var(--ink); margin-left:8px; font-variant-numeric:tabular-nums; }
+.stat.wait .num { color:var(--rust); }
+.rows { display:grid; grid-template-columns:70px 1fr; gap:6px 12px; align-items:center; }
+.rows span { color:var(--soft); font-size:16px; }
+.track { position:relative; height:34px; overflow:hidden; }
+.on .track.tool { height:112px; }
+.seg { position:absolute; top:0; height:34px; min-width:3px; border-radius:5px; font-size:14px; font-weight:600;
+  line-height:34px; padding:0 8px; white-space:nowrap; overflow:hidden; }
+.think { background:var(--ink); color:var(--paper); }
+.busy { background:var(--amber); color:var(--navy); }
+.early { height:26px; line-height:21px; border:2.5px dashed var(--rust); color:var(--rust); background:#fff; }
+.early.used { border-style:solid; background:#FBEBD9; }
+.early.waste { border-color:var(--line); color:var(--soft); }
+.hit { background:var(--rust); width:5px; padding:0; }
+.legend { display:flex; flex-wrap:wrap; gap:8px 26px; color:var(--soft); font-size:16px; margin:2px 4px 16px; }
+.legend i { display:inline-block; width:26px; height:14px; border-radius:3px; margin-right:8px; vertical-align:-1px; }
+#result { display:none; background:var(--navy); color:var(--paper); border-radius:12px; padding:20px 26px;
+  margin-bottom:16px; gap:20px 48px; flex-wrap:wrap; }
+#result.show { display:flex; }
+#result div { font-size:16px; color:#BFC9D9; }
+#result .num { display:block; font-size:34px; color:var(--amber); }
+.below { display:grid; grid-template-columns:3fr 2fr; gap:16px; }
+.panel { background:var(--panel); border-radius:12px; padding:18px 22px; min-width:0; }
+#feed { list-style:none; margin:10px 0 0; padding:0; height:270px; overflow:auto; }
+#feed li { display:grid; grid-template-columns:64px 1fr; gap:10px; padding:6px 0; border-top:1px solid var(--line); }
+#feed time { color:var(--soft); font-variant-numeric:tabular-nums; }
+#feed b.good { color:var(--green); } #feed b.early-t { color:var(--rust); }
+.panel p { margin:8px 0 14px; }
+#verdict { min-height:5.2em; margin-top:14px; }
+#verdict strong { color:var(--rust); }
+details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
+#tools { max-height:200px; overflow:auto; margin-top:8px; font-size:15px; }
+#tools div { display:flex; justify-content:space-between; gap:16px; border-top:1px solid var(--line); padding:4px 0; }
+@media (max-width:900px) { main{padding:16px} .below{grid-template-columns:1fr} .head{flex-wrap:wrap;gap:8px 20px}
+  .head h2{width:100%} }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>SpecProxy</h1>
+  <select id="pick" aria-label="Recorded session to replay"></select>
+  <button class="go" id="go" disabled>Run live</button>
+  <button id="saved" hidden>Show last run</button>
+</header>
+<p id="status" role="status">Connecting…</p>
+
+<section class="lane off" id="off">
+  <div class="head"><h2>Without SpecProxy</h2>
+    <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
+    <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
+  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+</section>
+<section class="lane on" id="on">
+  <div class="head"><h2>With SpecProxy</h2>
+    <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
+    <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
+  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+</section>
+<div class="legend">
+  <span><i style="background:var(--ink)"></i>model thinking</span>
+  <span><i style="background:var(--amber)"></i>agent waiting on a tool</span>
+  <span><i style="border:2px dashed var(--rust)"></i>running early</span>
+  <span><i style="border:2px solid var(--rust);background:#FBEBD9"></i>early result used</span>
+</div>
+<section id="result" aria-live="polite"></section>
+
+<div class="below">
+  <section class="panel"><h2>What SpecProxy is doing</h2><ol id="feed"></ol></section>
+  <section class="panel"><h2>Safety gate</h2>
+    <p id="gate"></p>
+    <button id="write">Make it guess a write</button>
+    <div id="verdict" aria-live="polite"></div>
+    <details><summary>Every tool and its verdict</summary><div id="tools"></div></details>
+  </section>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
+  if (text != null) e.textContent = text; return e; };
+const sec = v => v.toFixed(1) + " s", sec2 = v => v.toFixed(2) + " s";
+let S = null, info = null, clock0 = 0, playingSaved = false;
+
+const fresh = () => ({ live: true, end: null, on: lane(), off: lane(), early: new Map(), hits: 0, launched: 0 });
+const lane = () => ({ calls: [], end: null });
+const now = () => (performance.now() - clock0) / 1000;
+
+function name(tool, a = {}) {
+  const bits = [a.method, a.issue_number ?? a.pullNumber ?? a.pull_number, a.path, a.tag, a.url, a.query,
+    a.sha && String(a.sha).slice(0, 7)].filter(x => x != null);
+  if (bits.length === 0 && a.repo) bits.push(a.repo);
+  return tool + (bits.length ? " " + bits.join(" ") : "");
+}
+function say(t, strong, text, cls) {
+  const li = el("li"); li.append(el("time", "", S && S.live ? sec(t) : "now"));
+  const d = el("div"); d.append(el("b", cls, strong + " "), document.createTextNode(text)); li.append(d);
+  $("feed").append(li); $("feed").scrollTop = 1e9;
+}
+// First row with nothing running or drawn close to this moment.
+function freeRow(t) {
+  for (let r = 0; r < 4; r++) if (![...S.early.values()].some(x => x.row === r && (x.end ?? Infinity) > t - 0.05)) return r;
+  return 3;
+}
+function handle(e) {
+  if (e.kind === "run_start") {
+    S = fresh(); clock0 = performance.now() - e.t * 1000; $("feed").replaceChildren(); $("result").className = "";
+    $("status").textContent = (playingSaved ? "Recorded run, not live. " : "Live against the real tool servers. ")
+      + e.title + ". Trained on " + e.trained_on + " other sessions, never on this one.";
+    setBusy(true); requestAnimationFrame(draw); return;
+  }
+  if (!S) return;
+  const L = S[e.lane];
+  if (e.kind === "call_start") L.calls[e.n] = { start: e.t, tool: e.tool, args: e.args };
+  if (e.kind === "call_end") Object.assign(L.calls[e.n], { end: e.t, waited: e.waited });
+  if (e.kind === "lane_end") L.end = e.t;
+  if (e.kind === "spec_launch") {
+    S.launched++; S.early.set(e.args_hash, { start: e.t, row: freeRow(e.t), label: name(e.tool, e.args), args: e.args, tool: e.tool });
+    say(e.t, "Runs early:", name(e.tool, e.args), "early-t");
+  }
+  if (e.kind === "spec_done") { const x = S.early.get(e.args_hash); if (x) x.end = e.t; }
+  if (e.kind === "spec_hit") {
+    S.hits++;
+    const c = S.on.calls.findLast(c => c && c.tool === e.tool && c.end == null && !c.hit);
+    if (c) { c.hit = true; const x = [...S.early.values()].find(x => !x.used && x.tool === c.tool && same(x.args, c.args)); if (x) x.used = true; }
+    say(e.t, "Already there:", (c ? name(c.tool, c.args) : e.tool) + ", saved " + sec2(e.saved), "good");
+  }
+  if (e.kind === "spec_miss") say(e.t, "Not guessed:", e.tool + ", forwarded as normal");
+  if (e.kind === "spec_discard") say(e.t, "Thrown away:", "an early " + e.tool + " nobody asked for");
+  if (e.kind === "spec_blocked") say(e.t, "Blocked:", e.tool + " (" + e.reason + ")");
+  if (e.kind === "run_error") { S.live = false; setBusy(false); $("status").textContent = "The run failed: " + e.error; }
+  if (e.kind === "run_end") { S.live = false; setBusy(false); finish(e); }
+}
+const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+
+// Time the agent spent blocked: overlapping calls count once.
+function blocked(L, t) {
+  let total = 0, until = 0;
+  for (const c of L.calls.filter(Boolean).sort((a, b) => a.start - b.start)) {
+    const end = c.end ?? t; total += Math.max(0, end - Math.max(c.start, until)); until = Math.max(until, end);
+  }
+  return total;
+}
+function draw() {
+  if (!S) return;
+  const t = now(), shown = L => L.end ?? t;
+  const span = Math.max(5, shown(S.off), shown(S.on)) * 1.04;
+  for (const key of ["off", "on"]) {
+    const L = S[key], box = $(key), T = shown(L), pos = s => (100 * s / span) + "%";
+    box.querySelector("[data-e]").textContent = sec(T);
+    box.querySelector("[data-w]").textContent = sec(blocked(L, T));
+    const model = [], tool = [];
+    const bar = (cls, a, b, text) => { const s = el("div", "seg " + cls, text); s.style.left = pos(a);
+      if (cls !== "hit") s.style.width = pos(Math.max(0, b - a)); s.title = text || ""; return s; };
+    let cur = 0;
+    for (const c of L.calls.filter(Boolean).sort((a, b) => a.start - b.start)) {
+      const end = c.end ?? T;
+      if (c.start - cur > 0.05) model.push(bar("think", cur, c.start, "think"));
+      if (c.hit) model.push(bar("hit", c.start, end)); else tool.push(bar("busy", c.start, end, name(c.tool, c.args)));
+      cur = Math.max(cur, end);
+    }
+    if (L.end == null && T - cur > 0.05) model.push(bar("think", cur, T, "think"));
+    if (key === "on") for (const x of S.early.values()) {
+      const s = bar("early " + (x.used ? "used" : !S.live ? "waste" : ""), x.start, x.end ?? T, x.label);
+      s.style.top = x.row * 28 + "px"; tool.push(s);
+    }
+    box.querySelector(".model").replaceChildren(...model); box.querySelector(".tool").replaceChildren(...tool);
+  }
+  if (S.live) requestAnimationFrame(draw);
+}
+function finish(e) {
+  draw();
+  const offW = blocked(S.off, S.off.end), onW = blocked(S.on, S.on.end), r = $("result");
+  const cell = (n, text) => { const d = el("div"); d.append(el("span", "num", n), document.createTextNode(text)); return d; };
+  r.replaceChildren(cell(sec(offW) + " → " + sec(onW), "waiting on tools"),
+    cell(sec(S.off.end) + " → " + sec(S.on.end), "until the last result"),
+    cell(S.hits + " of " + S.launched, "early calls used"),
+    cell(e.same + " of " + e.compared, "results identical in both lanes"));
+  r.className = "show"; $("saved").hidden = false;
+}
+function setBusy(b) { $("go").disabled = $("write").disabled = $("saved").disabled = $("pick").disabled = b; }
+
+$("go").onclick = async () => {
+  playingSaved = false; setBusy(true);
+  const r = await fetch("/api/run?session=" + encodeURIComponent($("pick").value), { method: "POST" });
+  if (!r.ok) { setBusy(false); $("status").textContent = (await r.json()).error; }
+};
+$("saved").onclick = async () => {
+  const r = await fetch("/api/saved"); if (!r.ok) return;
+  playingSaved = true;
+  for (const e of await r.json()) setTimeout(() => handle(e), e.t * 1000);
+};
+$("write").onclick = async () => {
+  const v = $("verdict"), r = await (await fetch("/api/guess-write", { method: "POST" })).json();
+  v.replaceChildren();
+  if (r.error) { v.textContent = r.error; return; }
+  v.append(el("strong", "", r.launched ? "Ran early. That is a bug." : "Blocked. Nothing was sent."), el("br"),
+    "The predictor guessed ", el("code", "", r.tool), ". Reason: " + r.reason + ".");
+};
+async function boot() {
+  info = await (await fetch("/api/info")).json();
+  $("pick").replaceChildren(...info.sessions.map(s => { const o = el("option", "", s.title); o.value = s.id; return o; }));
+  const want = new URLSearchParams(location.search).get("session"); $("pick").value = want || (info.sessions.some(s => s.id === "session-09") ? "session-09" : info.sessions[0].id);
+  const ok = info.tools.filter(t => t.ok).length;
+  $("gate").textContent = ok + " of " + info.tools.length + " tools may run early. The rest always wait for the agent.";
+  $("tools").replaceChildren(...info.tools.map(t => { const d = el("div"); d.append(el("code", "", t.name), el("span", "", t.ok ? "may run early" : t.reason)); return d; }));
+  $("saved").hidden = !info.saved_run; $("go").disabled = false;
+  $("status").textContent = "Connected to " + info.upstreams.join(" and ") + ". Pick a recorded agent session and run it.";
+  new EventSource("/api/events").onmessage = m => handle(JSON.parse(m.data));
+}
+boot().catch(() => { $("status").textContent = "Can't reach the demo server. Is it still running?"; });
+</script>
+</body>
+</html>

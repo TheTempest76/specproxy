@@ -50,7 +50,24 @@ def test_replay_scores_exact_args_only_and_caps_savings():
 def test_replay_never_counts_ineligible_tools():
     s = lambda: [rc("get", None, 1), rc("update", 1.0, 1.0, eligible=False)]
     r = ngram_replay([s(), s(), s()], k=2)
-    assert r.hits == 0 and r.launched == 0 and r.oracle == 0
+    assert r.hits == 0 and r.eligible_calls == 0 and r.oracle == 0
+    only_writes = lambda: [rc("update", None, 1, eligible=False), rc("update", 1.0, 1.0, eligible=False)]
+    assert ngram_replay([only_writes(), only_writes()], k=2).launched == 0
+
+
+def test_replay_cannot_use_a_result_that_has_not_arrived():
+    def session(parallel):
+        a = RecordedCall("list", {}, None, 2.0, True, start=0.0)
+        return [a, RecordedCall("get", {"id": 1}, 0.5, 1.0, True, start=1.0 if parallel else 2.5)]
+    assert ngram_replay([session(False)] * 3, k=1).hits == 3
+    assert ngram_replay([session(True)] * 3, k=1).hits == 0   # asked while `list` was still running
+
+
+def test_replay_expires_old_results_and_counts_the_waste():
+    s = lambda: [RecordedCall("list", {}, None, 1.0, True, start=0.0),
+                 RecordedCall("get", {"id": 1}, 60.0, 1.0, True, start=61.0)]
+    r = ngram_replay([s(), s()], k=1)
+    assert r.hits == 0 and r.wasted >= 2
 
 
 async def test_shadow_mode_logs_predictions_and_never_serves(tmp_path):
@@ -158,7 +175,8 @@ def test_result_aware_beats_ngram_on_replay():
     sessions = [[RecordedCall(c.tool, c.args, 1.0, 1.0, True, c.result) for c in triage_session(n)]
                 for n in ([5, 4], [9, 8], [3, 2], [7, 6])]
     assert ngram_replay(sessions, k=2).hits == 0       # never seen these issue numbers
-    assert result_replay(sessions, k=2).hits == len(sessions)  # list -> first get_issue, every time
+    # list -> both get_issue calls run early; the second waits in the cache
+    assert result_replay(sessions, k=2).hits == 2 * len(sessions)
 
 
 class FlipSIE(SIEClient):
@@ -212,7 +230,7 @@ def test_prose_argument_learnt_as_entity_and_filled_by_gliner():
     p = ResultAwarePredictor(entities=ents)
     p.train(_prose_sessions())
     # repo=uv also appears in the README text, but it was already used: only path is learnt from prose
-    assert p._sources[("get_readme", "get_file_contents", "path")] == {"entity:file path": 1}
+    assert p._sources[("get_readme", "get_file_contents", "path")] == {("get_readme", "entity:file path"): 1}
     assert ("get_readme", "get_file_contents", "repo") not in p._sources
     history = [Call("list_issues", {"owner": "astral-sh", "repo": "uv"}, "{}"),
                Call("get_readme", {"owner": "astral-sh", "repo": "uv"}, "Read docs/migration.md first.")]
@@ -247,3 +265,9 @@ def test_superlinked_entities_no_opinion_when_cold_and_windows_text():
     words = " ".join(f"w{i}" for i in range(2000))
     wins = text_windows(words, size=1200, limit=8)
     assert len(wins) == 8 and all(len(w) <= 1200 for w in wins) and "".join(wins) == words[:sum(map(len, wins))]
+
+
+def test_calls_made_at_once_count_once_as_waiting():
+    from specproxy.replay import time_covered
+    assert time_covered([(0, 2), (0.1, 3), (5, 6)]) == pytest.approx(4)   # one slow miss hides a fast hit
+    assert time_covered([(5, 6), (0, 4), (1, 2)]) == pytest.approx(5)

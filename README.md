@@ -56,9 +56,9 @@ All models run on [Superlinked's inference engine (SIE)](https://superlinked.com
 | Step | Tool | Status |
 |---|---|---|
 | Arguments from JSON results | Regex: exact, works on truncated JSON | Built |
-| Order the candidate calls | `Qwen3-Reranker-0.6B`, 0.36 s warm | Built, measured live |
-| Is this tool read-only? | `DeBERTa-v3-large` zero-shot, veto only | Built, measured |
-| Arguments from prose pages | `gliner2-base` (GLiNER), 0.40 s warm | Built, measured live |
+| Order the candidate calls | `Qwen3-Reranker-0.6B`, 0.36 s warm | Built, measured, **off**: it lowered hits |
+| Is this tool read-only? | `DeBERTa-v3-large` zero-shot, veto only | Built, measured, **on** |
+| Arguments from prose pages | `gliner2-base` (GLiNER), 0.40 s warm | Built, opt-in: no extra hits on our sessions yet |
 
 GLiNER runs only where the predictor learnt, from recorded sessions, that an argument came from prose. It
 only learns from values that are new to the session, so `repo=uv` showing up on every page isn't mistaken for
@@ -78,8 +78,8 @@ Reproduce with `uv run specproxy eval-classifier -c specproxy.yaml`.
 
 | | |
 |---|---|
-| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · offline replay with the oracle ceiling · SIE reranker, GLiNER argument extraction and read-only classifier · 51 tests against real MCP server processes |
-| **Not built yet** | Launching early calls in `on` mode (the cache already serves hits; nothing fills it yet) · lossless re-run check · live dashboard |
+| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · SIE reranker, GLiNER argument extraction and read-only classifier · 81 tests; the end-to-end ones run a small MCP server as a real subprocess |
+| **Next** | Learning while in use, instead of only from recorded sessions · more kinds of tasks and tool servers |
 
 ## Quick start
 
@@ -87,7 +87,7 @@ Needs [uv](https://docs.astral.sh/uv/) and Python 3.12.
 
 ```sh
 uv sync
-uv run pytest -q                                   # ~1 min, spawns real MCP servers
+uv run pytest -q                                   # ~2 min, spawns a small MCP server
 cp examples/specproxy.example.yaml specproxy.yaml  # then edit the upstreams
 ```
 
@@ -124,7 +124,40 @@ On Windows use forward slashes (`D:/dev/specproxy`) or doubled backslashes in JS
 |---|---|
 | `off` | Pure pass-through. Records every call to the ledger: the dataset. |
 | `shadow` | Also predicts and logs would-hit / would-miss. Never runs anything early. |
-| `on` | Serves cached hits. (Launching early calls is the next milestone.) |
+| `on` | Runs eligible guesses early and serves exact matches. Re-runs 20% of hits to check they are still identical (`lossless_check` in the ledger). |
+
+## See it run
+
+```sh
+uv run specproxy demo        # then open http://127.0.0.1:8765
+```
+
+The page replays one recorded agent session, with the agent's real thinking pauses, through two live proxies at
+the same time: one passing calls straight through, one running early calls. The tool calls are real, against the
+real servers. The predictor has never seen the session it is playing. A button makes the predictor guess a write,
+to show the gate refusing it.
+
+## Results
+
+24 sessions recorded from Claude Code doing read-only GitHub and web tasks (94 calls). Each is scored by a
+predictor trained only on the other 23.
+
+![Waiting by kind of task: triage, pull request review and commits fall by 39 to 58 percent; release notes do not change.](docs/images/results.svg)
+
+| | |
+|---|---|
+| Next call guessed exactly, arguments included | **36 of 70** (an n-gram baseline: 0 of 70) |
+| Time spent waiting, 20 GitHub sessions, live | **45 s → 30 s, a third less** (replay predicted the same) |
+| Time spent waiting, all 24 sessions with the web ones, live | 85 s → 70 s, 18% less |
+| Early calls that were never used | 77 of 113: about two wasted per hit |
+| Hits that differed from calling the server directly, live | 0 of 37 |
+
+Where it helps and where it doesn't: list-then-open work (issue triage, PR review, commits) gains the most, up to
+75% on one session. Web pages and release notes gained nothing: the next address wasn't predictable from the
+sessions we have. If an agent opens three items at once, one wrong guess still costs a full wait.
+
+Read these as early numbers. The set is small, several tasks share a template, and the predictor was improved
+after looking at these sessions. Early calls also count against a server's rate limit.
 
 ## Measuring it
 
@@ -133,6 +166,7 @@ since the previous result went back). Turn on `recording.record_results` for the
 results are redacted before they are stored.
 
 ```sh
+uv run python scripts/record_sessions.py                    # record 24 read-only sessions with Claude Code
 uv run specproxy analyze data/*.jsonl                       # calls, think gaps, oracle ceiling
 uv run specproxy replay  data/*.jsonl --predictor ngram     # baseline
 uv run specproxy replay  data/*.jsonl --predictor result    # result-aware
@@ -140,10 +174,11 @@ uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --
 uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --use both      # + GLiNER + reranker
 ```
 
-The **oracle ceiling** is `Σ min(think gap, tool time)`: no predictor can hide more than the call took, or more
-than the model spent thinking. Replay scores each session with a predictor trained only on the *other*
-sessions, and reports the share of that ceiling captured. Calls that could never run early are excluded
-from both sides, so the percentage isn't flattered.
+Replay follows the recorded clock: a guess sees only results that had already come back, and takes the time it
+really takes. It scores each session with a predictor trained only on the *other* sessions. Two kinds of number
+come out. **Agent waited** is the one to quote: the time the agent stood still, counting calls made at once only
+once. The **ceiling** is per call: no predictor can hide more than the call took, or more than the time since
+the first result came back.
 
 ## Repository
 
@@ -154,9 +189,11 @@ src/specproxy/
   cache.py           exact-match, single-use, TTL speculative cache
   predictor.py       n-gram and result-aware predictors
   sie_client.py      Superlinked SIE: reranker, zero-shot classifier, local stub
-  replay.py          offline leave-one-session-out scoring
+  replay.py          offline leave-one-session-out scoring on the recorded clock
+  demo.py, demo.html live side-by-side demo page
   classifier_eval.py eval-classifier command
   ledger.py          redacted JSONL audit log
+scripts/record_sessions.py  records the dataset with headless Claude Code
 notes/               build log from the ground up, with analogies
 ```
 

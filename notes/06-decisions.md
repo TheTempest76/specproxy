@@ -11,6 +11,14 @@
 | 2026-12-06 | Stub vetoes on tool-name tokens only, not descriptions | Avoid the description false positives found in note 03 |
 | 2026-12-06 | SIE key via `SIE_API_KEY` env var, redacted from ledger | Same pattern as GITHUB_TOKEN; never in committed files |
 
+
+## Live speculation and real numbers (2026-12-11)
+- Details and results in [note 12](12-live-speculation-and-results.md).
+- `min_score` 0.25, `max_parallel` 4, `k` 4. Guessing more (k=6) gained 1 hit on the same sessions: not worth tuning to.
+- Horizon stays at one step; two or three lowered hits.
+- SIE reranker and GLiNER are off by default: one hurt and one didn't help on real sessions. Classifier stays on.
+- Quote "agent waited" (33% replay, 35% live on GitHub tasks), not per-call tool time hidden (55%).
+
 ## Open questions
 - **Blocklist vs. real GitHub tool descriptions.** Likely to over-block reads (e.g. "...and comments").
   Check against the real server's tool list once connected; decide per-tool allowlisting vs pattern tuning.

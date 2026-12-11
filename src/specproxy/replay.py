@@ -1,13 +1,20 @@
-"""Offline replay: score a predictor on recorded ledgers (leave-one-session-out)."""
+"""Offline replay: score a predictor on recorded ledgers (leave-one-session-out).
+
+Follows the recorded clock the way the live proxy does: a prediction sees only results that had already
+come back, takes the time it really takes, and its early calls wait in a single-use cache with a TTL."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from statistics import median
+from typing import Callable, Iterable
 
 from rich.console import Console
 from rich.table import Table
 
+from .config import SpeculationConfig
+from .eligibility import check_early_args
 from .ledger import read_ledger
 from .predictor import Call, NGramPredictor, Predictor, ResultAwarePredictor
 from .sie_client import SIEClient
@@ -22,6 +29,8 @@ class RecordedCall:
     duration: float | None
     eligible: bool
     result: str | None = None   # present when the ledger was recorded with record_results
+    start: float | None = None  # ledger clock when the agent asked; None: assume one call after another
+    tools: dict[str, bool] = field(default_factory=dict)  # the session's eligibility map
 
     @property
     def call(self) -> Call:
@@ -34,8 +43,11 @@ class ReplayResult:
     eligible_calls: int = 0  # of those, the ones allowed to be speculated at all
     hits: int = 0
     launched: int = 0        # eligible predictions that would have been run early
-    saved: float = 0.0       # sum over hits of min(gap, duration)
-    oracle: float = 0.0      # sum over eligible calls of min(gap, duration): the ceiling
+    saved: float = 0.0       # waiting hidden: over hits, min(duration, how long ago the early call started)
+    oracle: float = 0.0      # the same if every eligible call had started once the first result was back
+    tool_time: float = 0.0   # time those calls took, each counted separately
+    waiting: float = 0.0     # time the agent really stood still over whole sessions: overlapping calls once
+    waiting_with: float = 0.0  # the same with the early calls
 
     @property
     def hit_rate(self) -> float | None:
@@ -61,7 +73,7 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
             elig[sid] = e.get("eligible") or {}
         elif e["event"] == "request_received":
             raw.setdefault(sid, {})[e["call_id"]] = {"tool": e["tool"], "args": e.get("args") or {},
-                                                      "gap": e.get("think_gap"), "duration": None,
+                                                      "gap": e.get("think_gap"), "duration": None, "start": e.get("t"),
                                                       "result": None}
         elif e["event"] in ("upstream_end", "spec_hit") and e.get("call_id") in raw.get(sid, {}):
             c = raw[sid][e["call_id"]]
@@ -72,41 +84,115 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
     for sid, calls in raw.items():
         emap = elig.get(sid, {})
         out.append([RecordedCall(c["tool"], c["args"], c["gap"], c["duration"], emap.get(c["tool"], True),
-                                 c["result"])
+                                 c["result"], c["start"], emap)
                     for _, c in sorted(calls.items())])
     return out
 
 
 def replay(sessions: list[list[RecordedCall]], make_predictor: Callable[[], Predictor],
-           train: Callable[[Predictor, list[list[Call]]], None], k: int = 2) -> ReplayResult:
-    """Leave-one-session-out: train on the others, predict each step of the held-out session.
-    A hit = an *eligible* prediction equal (tool + exact args) to the next real call."""
+           train: Callable[[Predictor, list[list[Call]]], None], k: int = 2,
+           spec: SpeculationConfig | None = None) -> ReplayResult:
+    """Leave-one-session-out: train on the others, then play the held-out session through the cache.
+    A hit = an *eligible* early call equal (tool + exact args) to a later real call."""
+    spec = spec or SpeculationConfig()
     res = ReplayResult()
+    typical = _typical_durations(sessions)
     for i, held in enumerate(sessions):
         pred = make_predictor()
         train(pred, [[c.call for c in s] for j, s in enumerate(sessions) if j != i])
-        for step in range(1, len(held)):
-            nxt = held[step]
-            res.calls += 1
-            saving = min(nxt.gap, nxt.duration) if nxt.gap is not None and nxt.duration is not None else 0.0
-            if nxt.eligible:
-                res.eligible_calls += 1
-                res.oracle += saving
-            cands = [c for c in pred.predict([c.call for c in held[:step]], k)
-                     if _is_eligible(held, c.call.tool)]
-            res.launched += len(cands)
-            if nxt.eligible and any(c.call.key == nxt.call.key for c in cands):
-                res.hits += 1
-                res.saved += saving
+        _play(held, pred, k, spec, typical, res)
     return res
 
 
+def _play(held: list[RecordedCall], pred: Predictor, k: int, spec: SpeculationConfig,
+          typical: dict[str, float], res: ReplayResult) -> None:
+    starts = _start_times(held)
+    ends = [t + (c.duration or 0.0) for t, c in zip(starts, held)]
+    # (time, kind, index): at equal times a request (0) comes before a response (1), so ties never help us.
+    timeline = sorted([(t, 0, n) for n, t in enumerate(starts)] + [(t, 1, n) for n, t in enumerate(ends)])
+    done: list[Call] = []
+    cache: dict[tuple[str, str], tuple[float, float]] = {}  # call key -> (started, finished)
+    came_back = list(ends)
+    for now, kind, n in timeline:
+        call = held[n]
+        if kind == 0:
+            if n > 0:
+                res.calls += 1
+            if not call.eligible:
+                cache.clear()
+                continue
+            entry = cache.pop(call.call.key, None)
+            took = call.duration or 0.0
+            if n > 0:
+                res.eligible_calls += 1
+                res.tool_time += took
+                # The agent often asks for several things in one turn, with no gap between them. All of them
+                # could have started once the first result was back, so the window is measured from there.
+                res.oracle += min(took, max(0.0, now - ends[0]), spec.ttl_seconds + took)
+            if entry and now - entry[1] <= spec.ttl_seconds:
+                res.hits += 1
+                res.saved += min(took, now - entry[0])
+                came_back[n] = now + max(0.0, entry[1] - now)
+            continue
+        done.append(call.call)
+        t0 = time.monotonic()
+        cands = pred.predict(list(done), k)
+        ready = now + time.monotonic() - t0
+        if any(now < t <= ready for t in starts):
+            continue  # the agent had already moved on: the live proxy drops this prediction
+        in_flight = {held[m].call.key for m in range(len(held)) if starts[m] <= ready < ends[m]}
+        if any(not held[m].eligible and starts[m] <= ready < ends[m] for m in range(len(held))):
+            continue  # nothing is launched while a write is running
+        for c in cands:
+            running = sum(s <= ready < e for s, e in cache.values())
+            fresh = c.call.key in cache and ready - cache[c.call.key][1] <= spec.ttl_seconds
+            if (c.score < spec.min_score or running >= spec.max_parallel or fresh or c.call.key in in_flight
+                    or not _is_eligible(held, c.call.tool) or not check_early_args(c.call.args).ok):
+                continue
+            # An early call takes as long as the real one did, or the tool's usual time for a wrong guess.
+            took = next((h.duration for h in held if h.call.key == c.call.key and h.duration is not None),
+                        typical.get(c.call.tool, 1.0))
+            cache[c.call.key] = (ready, ready + took)
+            res.launched += 1
+    res.waiting += time_covered(zip(starts, ends))
+    res.waiting_with += time_covered(zip(starts, came_back))
+
+
+def time_covered(spans: Iterable[tuple[float, float]]) -> float:
+    """Length of time with at least one span open. Three calls made at once only cost the slowest one."""
+    total, until = 0.0, float("-inf")
+    for start, end in sorted(spans):
+        total += max(0.0, end - max(start, until))
+        until = max(until, end)
+    return total
+
+
+def _start_times(held: list[RecordedCall]) -> list[float]:
+    if all(c.start is not None for c in held):
+        return [c.start for c in held]
+    out, now = [], 0.0
+    for c in held:
+        now += c.gap or 0.0
+        out.append(now)
+        now += c.duration or 0.0
+    return out
+
+
+def _typical_durations(sessions: list[list[RecordedCall]]) -> dict[str, float]:
+    by_tool: dict[str, list[float]] = {}
+    for c in (c for s in sessions for c in s if c.duration is not None):
+        by_tool.setdefault(c.tool, []).append(c.duration)
+    return {t: median(d) for t, d in by_tool.items()}
+
+
 def _is_eligible(session: list[RecordedCall], tool: str) -> bool:
-    """Eligibility of a *predicted* tool, taken from how the session recorded that tool."""
+    """Eligibility of a *predicted* tool: the session's recorded map, else how it recorded that tool."""
     for c in session:
+        if c.tools:
+            return c.tools.get(tool, False)
         if c.tool == tool:
             return c.eligible
-    return False  # never seen in this session: unknown tool is not eligible (deny by default)
+    return False  # unknown tool: deny by default
 
 
 def ngram_replay(sessions, order: int = 2, k: int = 2) -> ReplayResult:
@@ -137,7 +223,10 @@ def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, kind: str 
     for name, val in [("calls scored", r.calls), ("eligible calls", r.eligible_calls),
                       ("hits (incl. args)", r.hits), ("hit rate", pct(r.hit_rate)),
                       ("early calls launched", r.launched), ("wasted calls", r.wasted),
-                      ("seconds saved", f"{r.saved:.2f}"), ("oracle ceiling (eligible)", f"{r.oracle:.2f}"),
-                      ("% of oracle captured", pct(r.oracle_captured))]:
+                      ("tool time (s)", f"{r.tool_time:.2f}"), ("tool time hidden (s)", f"{r.saved:.2f}"),
+                      ("ceiling (s)", f"{r.oracle:.2f}"),
+                      ("% of ceiling captured", pct(r.oracle_captured)),
+                      ("agent waited (s)", f"{r.waiting:.2f}"), ("  with SpecProxy (s)", f"{r.waiting_with:.2f}"),
+                      ("% less waiting", pct(1 - r.waiting_with / r.waiting if r.waiting else None))]:
         t.add_row(name, str(val))
     console.print(t)

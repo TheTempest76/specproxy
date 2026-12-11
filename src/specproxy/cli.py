@@ -17,10 +17,10 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--ledger", default=None, help="ledger path (default: <ledger_dir>/ledger-<ts>.jsonl)")
     a = sub.add_parser("analyze", help="oracle ceiling and session stats from a ledger")
     a.add_argument("ledger")
-    r = sub.add_parser("replay", help="score the n-gram baseline offline on recorded ledgers")
+    r = sub.add_parser("replay", help="score a predictor offline on recorded ledgers")
     r.add_argument("ledgers", nargs="+")
     r.add_argument("--order", type=int, default=2)
-    r.add_argument("-k", type=int, default=2)
+    r.add_argument("-k", type=int, default=4)
     r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
     r.add_argument("--sie", metavar="CONFIG", default=None,
                    help="use SIE with this config's sie: section (sends redacted results to SIE)")
@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("eval-classifier", help="score read-only classifiers against upstream tool annotations")
     e.add_argument("-c", "--config", default="specproxy.yaml")
     e.add_argument("--model", action="append", default=None, help="SIE zero-shot model (repeatable)")
+    d = sub.add_parser("demo", help="web page replaying a recorded session with and without SpecProxy, live")
+    d.add_argument("-c", "--config", default="specproxy.yaml")
+    d.add_argument("--sessions", default="data/sessions", help="folder of recorded ledgers")
+    d.add_argument("--port", type=int, default=8765)
     args = p.parse_args(argv)
 
     if args.cmd == "serve":
@@ -37,6 +41,9 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "analyze":
         from .analysis import print_report
         print_report(args.ledger)
+    elif args.cmd == "demo":
+        from .demo import serve_demo
+        serve_demo(load_config(args.config), args.sessions, args.port)
     elif args.cmd == "eval-classifier":
         from .classifier_eval import evaluate
         cfg = load_config(args.config)

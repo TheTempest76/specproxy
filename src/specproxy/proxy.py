@@ -17,6 +17,7 @@ import mcp_types as types
 from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from .cache import Entry, SpecCache, make_key
 from .config import Config, UpstreamConfig
@@ -56,6 +57,17 @@ def client_safe(tool: types.Tool) -> types.Tool:
     if dumped.get("type") == "object":  # the spec requires a top-level object schema
         return tool
     return tool.model_copy(update={"output_schema": None})
+
+
+def result_for(res: types.CallToolResult, protocol_version: str) -> types.CallToolResult:
+    """Make a result deliverable to this client. Protocol versions before 2026-07-28 only allow an *object* as
+    structured content; GitHub's server also sends lists, which the SDK would turn into an error. Servers
+    repeat structured content as text, so the field is dropped; if there is no text, it becomes the text."""
+    data = res.structured_content
+    if data is None or isinstance(data, dict) or protocol_version in MODERN_PROTOCOL_VERSIONS:
+        return res
+    content = res.content or [types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False))]
+    return res.model_copy(update={"structured_content": None, "content": content})
 
 
 def build_routes(tools_by_upstream: dict[str, list[types.Tool]]) -> dict[str, tuple[str, str, types.Tool]]:
@@ -116,15 +128,31 @@ class Proxy:
         self._write_seq: Counter[str] = Counter()  # upstream -> non-eligible calls seen so far
         self._real_inflight: Counter[tuple] = Counter()  # forwarded calls in flight, by cache key
         self.sie = make_sie_client(cfg.sie)
-        self.predictor = (ResultAwarePredictor(cfg.predictor.order, self.sie if cfg.predictor.sie_rerank else None,
-                                               entities=self.sie if cfg.predictor.sie_entities else None)
-                          if cfg.predictor.kind == "result" else NGramPredictor(cfg.predictor.order))
+        self.predictor = self._new_predictor()
         self._step = 0  # increments per request; a prediction is only applied to the step it was made for
         self._tasks: set[asyncio.Task] = set()  # background work (kept referenced until done)
         self._history: list[Call] = []
         self._pending: set[tuple[str, str]] = set()  # eligible predictions awaiting the next real call
         self._call_seq = 0
         self.session_id = uuid.uuid4().hex[:8]
+
+    def _new_predictor(self) -> NGramPredictor | ResultAwarePredictor:
+        p = self.cfg.predictor
+        if p.kind == "ngram":
+            return NGramPredictor(p.order)
+        return ResultAwarePredictor(p.order, self.sie if p.sie_rerank else None,
+                                    entities=self.sie if p.sie_entities else None)
+
+    async def reset_session(self, training: list[list[Call]]) -> None:
+        """Start over as if a new agent had connected, with a predictor trained on ``training``. Keeps the
+        upstream connections, so the demo can run again at once."""
+        await self._stop_tasks()
+        self.cache.clear("session_end")
+        self._history, self._pending, self._last_response = [], set(), {}
+        self._step += 1
+        self.session_id = uuid.uuid4().hex[:8]
+        self.predictor = self._new_predictor()
+        self.predictor.train(training)
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -189,13 +217,16 @@ class Proxy:
             pass
 
     async def close(self) -> None:
+        await self._stop_tasks()
+        self.cache.clear("session_end")
+        await self._stack.aclose()
+        self.ledger.close()
+
+    async def _stop_tasks(self) -> None:
         tasks = list(self._tasks)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self.cache.clear("session_end")
-        await self._stack.aclose()
-        self.ledger.close()
 
     def _spawn(self, coro) -> None:
         """Run background work, keeping a reference until it finishes."""
@@ -419,7 +450,9 @@ class Proxy:
 
     def build_server(self) -> Server:
         """The client-facing low-level MCP server."""
-        return Server("specproxy", on_list_tools=self.list_tools, on_call_tool=self.call_tool)
+        async def call(ctx, params):
+            return result_for(await self.call_tool(ctx, params), ctx.protocol_version)
+        return Server("specproxy", on_list_tools=self.list_tools, on_call_tool=call)
 
 
 def new_ledger_path(cfg: Config) -> Path:
