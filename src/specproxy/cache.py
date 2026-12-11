@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import mcp_types as types
@@ -27,8 +28,9 @@ class Entry:
 class SpecCache:
     """Holds in-flight and finished speculative calls."""
 
-    def __init__(self, ttl_seconds: float = 30.0) -> None:
+    def __init__(self, ttl_seconds: float = 30.0, on_discard: Callable[[Entry, str], None] | None = None) -> None:
         self.ttl = ttl_seconds
+        self._on_discard = on_discard  # told about every entry dropped unused, and why
         self._entries: dict[tuple[str, str, str], Entry] = {}
 
     def __len__(self) -> int:
@@ -61,17 +63,29 @@ class SpecCache:
         return self._entries.get(key)
 
     def pop(self, key) -> None:
-        """Remove an entry (e.g. after it errored or has been served)."""
+        """Remove an entry because it was served."""
         self._entries.pop(key, None)
+
+    def discard(self, entry: Entry, reason: str) -> None:
+        """Drop an entry unused. Does nothing if it is no longer registered."""
+        if self._entries.get(entry.key) is entry:
+            del self._entries[entry.key]
+            if self._on_discard:
+                self._on_discard(entry, reason)
+
+    def clear(self, reason: str) -> None:
+        """Drop everything unused."""
+        for e in list(self._entries.values()):
+            self.discard(e, reason)
 
     def invalidate_upstream(self, upstream: str) -> int:
         """Drop everything for one upstream; returns how many entries were dropped."""
-        keys = [k for k in self._entries if k[0] == upstream]
-        for k in keys:
-            self._entries.pop(k)
-        return len(keys)
+        dropped = [e for k, e in self._entries.items() if k[0] == upstream]
+        for e in dropped:
+            self.discard(e, "invalidated")
+        return len(dropped)
 
     def _expire(self) -> None:
         now = time.monotonic()
-        for k in [k for k, e in self._entries.items() if e.done_at is not None and now - e.done_at > self.ttl]:
-            self._entries.pop(k)
+        for e in [e for e in self._entries.values() if e.done_at is not None and now - e.done_at > self.ttl]:
+            self.discard(e, "expired")

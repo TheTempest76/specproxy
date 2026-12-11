@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
+import sys
 import time
 import uuid
+from collections import Counter
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,14 +18,13 @@ from mcp import Client, StdioServerParameters
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from .cache import SpecCache, make_key
+from .cache import Entry, SpecCache, make_key
 from .config import Config, UpstreamConfig
-from .eligibility import check_eligible
-from .ledger import read_ledger
+from .eligibility import check_early_args, check_eligible
+from .ledger import Ledger, args_hash, canonical_json, read_ledger
 from .predictor import Call, NGramPredictor, ResultAwarePredictor
 from .replay import sessions_from_events
 from .sie_client import make_sie_client
-from .ledger import Ledger, args_hash
 
 
 @dataclass
@@ -85,6 +87,12 @@ def result_text(res: types.CallToolResult) -> str:
     return "\n".join(parts)
 
 
+def _comparable(res: types.CallToolResult) -> str:
+    """What the agent sees of a result, for the lossless check (protocol metadata left out)."""
+    return canonical_json([[b.model_dump(mode="json", by_alias=True, exclude={"meta"}) for b in res.content],
+                           res.structured_content, bool(res.is_error)])
+
+
 def _result_size(res: types.CallToolResult) -> int:
     try:
         return len(json.dumps(res.model_dump(mode="json", by_alias=True)))
@@ -102,13 +110,17 @@ class Proxy:
         self.routes: dict[str, Route] = {}
         self._last_response: dict[str, float | None] = {}  # session -> monotonic time of last response_sent
         self._stack = AsyncExitStack()
-        self.cache = SpecCache(cfg.speculation.ttl_seconds)
+        self.cache = SpecCache(cfg.speculation.ttl_seconds, self._log_discard)
+        self._spec_running = 0                  # speculative calls in flight
+        self._writes: Counter[str] = Counter()  # upstream -> non-eligible calls in flight
+        self._write_seq: Counter[str] = Counter()  # upstream -> non-eligible calls seen so far
+        self._real_inflight: Counter[tuple] = Counter()  # forwarded calls in flight, by cache key
         self.sie = make_sie_client(cfg.sie)
         self.predictor = (ResultAwarePredictor(cfg.predictor.order, self.sie if cfg.predictor.sie_rerank else None,
                                                entities=self.sie if cfg.predictor.sie_entities else None)
                           if cfg.predictor.kind == "result" else NGramPredictor(cfg.predictor.order))
-        self._step = 0
-        self._tasks: set[asyncio.Task] = set()  # background predictions (kept referenced until done)  # increments per request; a prediction is only applied to the step it was made for
+        self._step = 0  # increments per request; a prediction is only applied to the step it was made for
+        self._tasks: set[asyncio.Task] = set()  # background work (kept referenced until done)
         self._history: list[Call] = []
         self._pending: set[tuple[str, str]] = set()  # eligible predictions awaiting the next real call
         self._call_seq = 0
@@ -116,18 +128,31 @@ class Proxy:
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
-        """Connect to every upstream and aggregate their tool lists."""
+        """Connect to every upstream and aggregate their tool lists. An upstream that won't start is
+        skipped; only having none at all is an error."""
         for ucfg in self.cfg.upstreams:
             params = StdioServerParameters(command=ucfg.command, args=ucfg.args, env=ucfg.env or None)
-            # cache=None: the SDK's own response cache must never serve stale data (lossless).
-            client = Client(params, cache=None)
-            await self._stack.enter_async_context(client)
+            try:
+                # asyncio.timeout, not anyio's: the client keeps its own cancel scope open after we leave.
+                async with asyncio.timeout(self.cfg.startup_timeout_s):
+                    # cache=None: the SDK's own response cache must never serve stale data (lossless).
+                    client = await self._stack.enter_async_context(Client(params, cache=None))
+            except Exception as e:  # noqa: BLE001
+                self._upstream_failed(ucfg.name, e)
+                continue
             self.upstreams[ucfg.name] = Upstream(ucfg, client)
+        if self.cfg.upstreams and not self.upstreams:
+            raise RuntimeError("no upstream MCP server could be started")
         await self.refresh_tools()
         self._train_predictor()
         p = self.cfg.predictor
         if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
             self.sie.warm_up(rerank=p.sie_rerank, entities=p.sie_entities)
+
+    def _upstream_failed(self, name: str, error: BaseException) -> None:
+        self.ledger.log("upstream_failed", self.session_id, upstream=name, error=type(error).__name__)
+        print(f"specproxy: skipping upstream '{name}' ({type(error).__name__}); is it installed and running?",
+              file=sys.stderr)  # stdout is the MCP channel
 
     def _train_predictor(self) -> None:
         """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""
@@ -145,12 +170,16 @@ class Proxy:
         for name, up in self.upstreams.items():
             tools: list[types.Tool] = []
             cursor = None
-            while True:
-                page = await up.client.list_tools(cursor=cursor)
-                tools += [client_safe(t) for t in page.tools]
-                cursor = page.next_cursor
-                if not cursor:
-                    break
+            try:
+                while True:
+                    page = await up.client.list_tools(cursor=cursor)
+                    tools += [client_safe(t) for t in page.tools]
+                    cursor = page.next_cursor
+                    if not cursor:
+                        break
+            except Exception as e:  # noqa: BLE001
+                self._upstream_failed(name, e)
+                continue
             by_up[name] = tools
         self.routes = {public: Route(self.upstreams[upn], orig, tool)
                        for public, (upn, orig, tool) in build_routes(by_up).items()}
@@ -160,8 +189,19 @@ class Proxy:
             pass
 
     async def close(self) -> None:
+        tasks = list(self._tasks)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.cache.clear("session_end")
         await self._stack.aclose()
         self.ledger.close()
+
+    def _spawn(self, coro) -> None:
+        """Run background work, keeping a reference until it finishes."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     # -- session bookkeeping ----------------------------------------------
     def _session_id(self, ctx) -> str:
@@ -201,19 +241,74 @@ class Proxy:
         if step != self._step:
             self.ledger.log("prediction_late", sid, after=args_call.tool)
             return
-        pending, rows = set(), []
+        pending, rows, launch = set(), [], []
         for cand in cands:
             t = cand.call.tool
             v = self._verdict(t, cand.call.args) if t in self.routes else None
+            if v is not None and v.ok:
+                v = check_early_args(cand.call.args)
             rows.append({"tool": t, "args": cand.call.args, "score": round(cand.score, 3),
                          "eligible": bool(v and v.ok)})
             if v is not None and v.ok:
                 pending.add(cand.call.key)
+                if cand.score >= self.cfg.speculation.min_score:
+                    launch.append(cand.call)
             else:
                 self.ledger.log("spec_blocked", sid, tool=t, reason=v.reason if v else "unknown tool")
         self._pending = pending
         if rows:
             self.ledger.log("prediction", sid, after=args_call.tool, candidates=rows)
+        if self.cfg.mode == "on":
+            for call in launch:
+                self._launch(sid, call)
+
+    # -- speculation -------------------------------------------------------
+    def _launch(self, sid, call: Call) -> None:
+        """Start an eligible guess early, unless it would be unsafe or redundant right now."""
+        route = self.routes[call.tool]
+        up = route.upstream.cfg.name
+        key = make_key(up, route.original_name, call.args)
+        if self._writes[up] or self._real_inflight[key] or self._spec_running >= self.cfg.speculation.max_parallel:
+            return  # a write is in flight (reads may go stale), or already running, or at the limit
+        entry = self.cache.begin(key)
+        if entry is None:
+            return
+        self._spec_running += 1
+        self.ledger.log("spec_launch", sid, tool=call.tool, args=call.args, args_hash=args_hash(call.args))
+        self._spawn(self._run_spec(sid, route, call, entry))
+
+    async def _run_spec(self, sid, route: Route, call: Call, entry: Entry) -> None:
+        """Run one early call and park its result. A failure is dropped: the real call is forwarded."""
+        try:
+            res = await route.upstream.client.call_tool(route.original_name, call.args)
+            if res.is_error:
+                raise RuntimeError("tool returned an error")
+            self.cache.finish(entry, res)
+        except Exception as e:  # noqa: BLE001
+            self.cache.finish(entry, None, e)
+            self.cache.discard(entry, "error")
+        finally:
+            self._spec_running -= 1
+        self.ledger.log("spec_done", sid, tool=call.tool, args_hash=args_hash(call.args),
+                        ok=entry.future.exception() is None, duration=entry.done_at - entry.started)
+
+    def _log_discard(self, entry: Entry, reason: str) -> None:
+        self.ledger.log("spec_discard", self.session_id, upstream=entry.key[0], tool=entry.key[1], reason=reason,
+                        duration=(entry.done_at or time.monotonic()) - entry.started)
+
+    async def _lossless_check(self, sid, cid, tool: str, route: Route, args: dict, served) -> None:
+        """Re-run a served hit and compare. Skipped if a write happened meanwhile: a difference would
+        then be the write's doing. A mismatch can also mean someone else changed the data."""
+        up = route.upstream.cfg.name
+        seq = self._write_seq[up]
+        try:
+            fresh = await route.upstream.client.call_tool(route.original_name, args)
+            if fresh.is_error or self._write_seq[up] != seq:
+                return
+            self.ledger.log("lossless_check", sid, call_id=cid, tool=tool,
+                            match=_comparable(fresh) == _comparable(served))
+        except Exception:  # noqa: BLE001 - a failed check says nothing either way
+            pass
 
     # -- handlers ----------------------------------------------------------
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
@@ -235,30 +330,40 @@ class Proxy:
             raise ValueError(f"Unknown tool: {params.name}")
         up_name = route.upstream.cfg.name
         key = make_key(up_name, route.original_name, args)
-        eligible = False
         try:
             eligible = self._verdict(params.name, args).ok
-            if not eligible:
-                # Hard rule 2: a possibly-mutating call drops the upstream's cache BEFORE it is forwarded.
-                dropped = self.cache.invalidate_upstream(up_name)
-                if dropped:
-                    self.ledger.log("cache_invalidate", sid, call_id=cid, upstream=up_name, dropped=dropped)
+        except Exception:  # noqa: BLE001 - unsure: treat it as a write
+            eligible = False
+        if not eligible:
+            # Hard rule 2: a possibly-mutating call drops the upstream's cache BEFORE it is forwarded.
+            self._write_seq[up_name] += 1
+            dropped = self.cache.invalidate_upstream(up_name)
+            if dropped:
+                self.ledger.log("cache_invalidate", sid, call_id=cid, upstream=up_name, dropped=dropped)
+        try:
             self._shadow_check(sid, cid, params.name, Call(params.name, args).key, eligible)
             if eligible and self.cfg.mode == "on":
                 served = await self._serve_from_cache(sid, cid, params.name, key)
                 if served is not None:
                     self._after_response(sid, params.name, args, served)
+                    if random.random() < self.cfg.speculation.lossless_check_rate:
+                        self._spawn(self._lossless_check(sid, cid, params.name, route, args, served))
                     return served
+                self.ledger.log("spec_miss", sid, call_id=cid, tool=params.name)
         except Exception:  # noqa: BLE001 - hard rule 5: fail open to normal forwarding
             pass
         self.ledger.log("upstream_start", sid, call_id=cid, tool=params.name, upstream=up_name)
         t0 = time.monotonic()
+        running, slot = (self._real_inflight, key) if eligible else (self._writes, up_name)
+        running[slot] += 1
         try:
             res = await route.upstream.client.call_tool(route.original_name, args)
         except Exception as e:
             self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
                             ok=False, error=type(e).__name__, size=0)
             raise
+        finally:
+            running[slot] -= 1
         self.ledger.log("upstream_end", sid, call_id=cid, tool=params.name, duration=time.monotonic() - t0,
                         ok=not res.is_error, size=_result_size(res), **self._result_fields(res))
         self.ledger.log("response_sent", sid, call_id=cid, tool=params.name)
@@ -286,9 +391,7 @@ class Proxy:
             text = self.ledger.redact.text(result_text(res))[:self.cfg.recording.max_result_chars]
             self._history.append(Call(tool, args, text))
             if self.cfg.mode != "off":
-                task = asyncio.get_running_loop().create_task(self._predict_next(sid, self._history[-1], self._step))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                self._spawn(self._predict_next(sid, self._history[-1], self._step))
         except Exception:  # noqa: BLE001 - prediction must never break forwarding
             pass
 
@@ -302,8 +405,10 @@ class Proxy:
         try:
             res = await asyncio.shield(entry.future)
         except Exception:  # noqa: BLE001 - errored speculation: forward normally
-            self.cache.pop(key)
+            self.cache.discard(entry, "error")
             return None
+        if self.cache.get(key) is not entry:
+            return None  # a write cleared it while we waited, or a twin call already used it
         self.cache.pop(key)  # single use: a repeat call must go upstream, the world may have changed
         tool_time = (entry.done_at or t0) - entry.started  # what the agent would have waited
         self.ledger.log("spec_hit", sid, call_id=cid, tool=tool, duration=tool_time,

@@ -16,7 +16,8 @@ DEFAULT_BLOCKLIST = ["create", "update", "delete", "merge", "push", "write", "se
 
 
 class SpeculationConfig(BaseModel):
-    max_parallel: int = 2
+    max_parallel: int = 2           # speculative calls in flight at once
+    min_score: float = 0.15         # don't launch guesses the predictor is less sure of than this
     ttl_seconds: float = 30
     lossless_check_rate: float = 0.2
 
@@ -64,6 +65,7 @@ class EligibilityConfig(BaseModel):
 class Config(BaseModel):
     mode: Literal["off", "shadow", "on"] = "off"
     ledger_dir: str = "data"
+    startup_timeout_s: float = 20   # per upstream; one that isn't up by then is skipped
     speculation: SpeculationConfig = Field(default_factory=SpeculationConfig)
     predictor: PredictorConfig = Field(default_factory=PredictorConfig)
     sie: SIEConfig = Field(default_factory=SIEConfig)

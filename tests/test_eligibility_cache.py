@@ -6,7 +6,7 @@ import json
 import mcp_types as types
 
 from specproxy.cache import SpecCache, make_key
-from specproxy.config import Config, EligibilityConfig, UpstreamConfig
+from specproxy.config import Config, EligibilityConfig, SpeculationConfig, UpstreamConfig
 from specproxy.eligibility import check_eligible
 
 from conftest import events, fake_upstream, running_proxy, upstream_calls
@@ -101,7 +101,9 @@ async def test_ttl_expires_finished_entries():
 def on_cfg(tmp_path, mode="on"):
     # The fake get_item description mentions "update counter", which the default blocklist would
     # (correctly, conservatively) reject. Hit tests use a blocklist without that word.
+    # lossless_check_rate=0: these tests count upstream calls exactly.
     return Config(mode=mode, eligibility=EligibilityConfig(blocklist_patterns=["delete", "create"]),
+                  speculation=SpeculationConfig(lossless_check_rate=0),
                   upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
 
 
