@@ -34,6 +34,29 @@ descriptions and annotations unchanged. Every real call is forwarded as is. Afte
 4. **Hit or miss.** If the agent asks for exactly that call, same tool, same arguments, it gets the cached
    result at once. Otherwise the early result is thrown away unseen.
 
+### One real run, step by step
+
+Claude Code, asked to triage the open issues in `encode/starlette`, running through SpecProxy in `on` mode. The
+times come from the ledger; 0.00 s is Claude's first call.
+
+| Time | Claude | SpecProxy |
+|---|---|---|
+| 0.00 s | Calls `list_issues` | Nothing guessed yet: forwards it to GitHub, 0.80 s |
+| 0.81 s | Reads the list, thinking | Takes the issue numbers from the list's `number` field and runs `issue_read` #3793, #3786, #3447 and #869 early. All four are back by 2.06 s |
+| 2.34 s | Calls `issue_read` #3793 | Exact match: answered at once, 1.19 s saved |
+| 2.88 s | Calls `issue_read` #3786 | Hit, 1.25 s saved |
+| 3.31 s | Calls `issue_read` #3447 | Hit, 1.19 s saved |
+| 4.11 s | Writing its summary | Asks GitHub for #3786 again and compares: identical (`lossless_check`) |
+
+Time spent waiting for tools fell from about 4.4 s to 0.8 s. The guess for #869 was never asked for and was thrown
+away unseen: one extra GitHub read. Claude's own thinking took the same time, and every answer it got was GitHub's
+real answer for exactly the call it made.
+
+The predictor never learnt issue numbers. From recorded sessions it learnt that after `list_issues` comes
+`issue_read`, with `owner` and `repo` carried over and `issue_number` taken from the `number` field of the list
+([`predictor.py`](src/specproxy/predictor.py), `ResultAwarePredictor`). That is why it works on a repo it has never
+seen. Watch your own runs with `uv run specproxy watch`.
+
 ## Why it's safe
 
 ![The eligibility gate: a call runs early only if it passes every check.](docs/images/eligibility.svg)
@@ -120,6 +143,12 @@ through the proxy.
 }
 ```
 On Windows use forward slashes (`D:/dev/specproxy`) or doubled backslashes in JSON.
+
+### Watch it work
+
+In a second terminal, `uv run specproxy watch` follows the newest ledger and prints every call, early run, hit,
+block and wasted guess as it happens. For guesses in `on` mode, point the predictor at recorded sessions:
+`predictor.train_ledgers: ["data/sessions/*.jsonl"]` (globs are allowed).
 
 ### Modes
 

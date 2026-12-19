@@ -87,3 +87,15 @@ def test_yaml_unquoted_off_on(tmp_path):
     assert load_config(p).mode == "off"
     p.write_text("mode: on\n")
     assert load_config(p).mode == "on"
+
+
+def test_result_text_reads_embedded_text_resources():
+    """GitHub's get_file_contents returns the file as an embedded resource: the predictor needs its text."""
+    import mcp_types as types
+    from specproxy.proxy import result_text
+    res = types.CallToolResult(content=[
+        types.TextContent(type="text", text="successfully downloaded text file"),
+        types.EmbeddedResource(type="resource", resource=types.TextResourceContents(
+            uri="repo://pallets/flask/README.md", text="See CONTRIBUTING.md to get started.")),
+    ])
+    assert "CONTRIBUTING.md" in result_text(res)

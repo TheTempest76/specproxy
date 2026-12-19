@@ -89,9 +89,11 @@ def build_routes(tools_by_upstream: dict[str, list[types.Tool]]) -> dict[str, tu
 
 
 def result_text(res: types.CallToolResult) -> str:
-    """Text of a result for the ledger: text blocks, else structured content, else block types.
-    Unredacted: callers must redact before storing or truncating."""
-    parts = [b.text for b in res.content if isinstance(b, types.TextContent)]
+    """Text of a result for the ledger: text blocks and embedded text resources (GitHub's file contents),
+    else structured content, else block types. Unredacted: callers must redact before storing or truncating."""
+    parts = [b.text if isinstance(b, types.TextContent) else b.resource.text for b in res.content
+             if isinstance(b, types.TextContent)
+             or (isinstance(b, types.EmbeddedResource) and isinstance(b.resource, types.TextResourceContents))]
     if not parts and res.structured_content is not None:
         parts = [json.dumps(res.structured_content, sort_keys=True, default=str)]
     if not parts:
@@ -186,8 +188,11 @@ class Proxy:
         """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""
         try:
             sessions = []
-            for path in self.cfg.predictor.train_ledgers:
-                sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
+            for pattern in self.cfg.predictor.train_ledgers:
+                p = Path(pattern)
+                paths = sorted(p.parent.glob(p.name)) if any(ch in p.name for ch in "*?[") else [p]
+                for path in paths:
+                    sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
             self.predictor.train(sessions)
         except Exception:  # noqa: BLE001
             pass
