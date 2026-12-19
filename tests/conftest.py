@@ -22,6 +22,8 @@ def fake_upstream(name="fake", env=None, trusted=True) -> UpstreamConfig:
 async def running_proxy(tmp_path, cfg: Config | None = None, secrets=None):
     """Yield (client, proxy, ledger_path): a client connected in-process to a live proxy."""
     cfg = cfg or Config(upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
+    if cfg.ledger_dir == "data":  # never learn from (or write to) the repo's own ledgers in a test
+        cfg.ledger_dir = str(tmp_path / "own")
     path = tmp_path / "ledger.jsonl"
     proxy = Proxy(cfg, Ledger(path, secrets or cfg.secret_values()))
     await proxy.start()

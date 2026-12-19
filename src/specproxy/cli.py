@@ -22,6 +22,9 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--order", type=int, default=2)
     r.add_argument("-k", type=int, default=4)
     r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
+    r.add_argument("--min-score", type=float, default=None, help="launch threshold (default: the config's)")
+    r.add_argument("--train", nargs="+", default=None, metavar="LEDGER",
+                   help="learn only from these and score the others (held-out test); default leave-one-out")
     r.add_argument("--sie", metavar="CONFIG", default=None,
                    help="use SIE with this config's sie: section (sends redacted results to SIE)")
     r.add_argument("--use", choices=["rerank", "entities", "both"], default="rerank",
@@ -65,7 +68,10 @@ def main(argv: list[str] | None = None) -> None:
                 sie._warm = sie._entities_warm = True
         rerank = sie if args.use in ("rerank", "both") else None
         entities = sie if args.use in ("entities", "both") else None
-        print_replay(args.ledgers, args.order, args.k, args.predictor, rerank, entities=entities)
+        from .config import SpeculationConfig
+        spec = SpeculationConfig() if args.min_score is None else SpeculationConfig(min_score=args.min_score)
+        print_replay(args.ledgers, args.order, args.k, args.predictor, rerank, entities=entities, spec=spec,
+                     train_paths=args.train)
 
 
 if __name__ == "__main__":

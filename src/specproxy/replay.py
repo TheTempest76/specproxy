@@ -91,21 +91,43 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
 
 def replay(sessions: list[list[RecordedCall]], make_predictor: Callable[[], Predictor],
            train: Callable[[Predictor, list[list[Call]]], None], k: int = 2,
-           spec: SpeculationConfig | None = None) -> ReplayResult:
-    """Leave-one-session-out: train on the others, then play the held-out session through the cache.
-    A hit = an *eligible* early call equal (tool + exact args) to a later real call."""
+           spec: SpeculationConfig | None = None, online: bool = False, past_only: bool = False,
+           train_only: list[list[RecordedCall]] | None = None, use_others: bool | None = None) -> ReplayResult:
+    """Play each session through the cache with a predictor trained on the others.
+    A hit = an *eligible* early call equal (tool + exact args) to a later real call.
+
+    Default is leave-one-session-out. ``past_only``: train only on the sessions before it (sessions in the
+    order given), as if the proxy were used from nothing. ``online``: also retrain on the session's own calls
+    so far after every result, the way the live proxy learns while in use. ``train_only``: sessions that are
+    learnt from but never scored (a held-out test: train on these, score ``sessions``, never the reverse);
+    ``use_others`` (default: only without ``train_only``) also learns from the other scored sessions."""
     spec = spec or SpeculationConfig()
     res = ReplayResult()
-    typical = _typical_durations(sessions)
+    extra = [[c.call for c in s] for s in train_only or []]
+    typical = _typical_durations(sessions + (train_only or []))
     for i, held in enumerate(sessions):
-        pred = make_predictor()
-        train(pred, [[c.call for c in s] for j, s in enumerate(sessions) if j != i])
-        _play(held, pred, k, spec, typical, res)
+        others = [] if not (use_others if use_others is not None else not train_only) else [[c.call for c in s] for j, s in enumerate(sessions)
+                                        if j != i and (not past_only or j < i)]
+        base = extra + others
+        fixed = make_predictor()
+        train(fixed, base)
+        if not online:
+            _play(held, lambda done: fixed, k, spec, typical, res)
+            continue
+
+        def learnt(done: list[Call], base=base) -> Predictor:
+            pred = make_predictor()
+            if isinstance(pred, ResultAwarePredictor):
+                pred.train(base, live=list(done))
+            else:
+                train(pred, base + [list(done)])
+            return pred
+        _play(held, learnt, k, spec, typical, res)
     return res
 
 
-def _play(held: list[RecordedCall], pred: Predictor, k: int, spec: SpeculationConfig,
-          typical: dict[str, float], res: ReplayResult) -> None:
+def _play(held: list[RecordedCall], pred_for: Callable[[list[Call]], Predictor], k: int,
+          spec: SpeculationConfig, typical: dict[str, float], res: ReplayResult) -> None:
     starts = _start_times(held)
     ends = [t + (c.duration or 0.0) for t, c in zip(starts, held)]
     # (time, kind, index): at equal times a request (0) comes before a response (1), so ties never help us.
@@ -135,6 +157,7 @@ def _play(held: list[RecordedCall], pred: Predictor, k: int, spec: SpeculationCo
                 came_back[n] = now + max(0.0, entry[1] - now)
             continue
         done.append(call.call)
+        pred = pred_for(done)  # learning happens off the clock: the live proxy retrains in the background
         t0 = time.monotonic()
         cands = pred.predict(list(done), k)
         ready = now + time.monotonic() - t0
@@ -195,28 +218,36 @@ def _is_eligible(session: list[RecordedCall], tool: str) -> bool:
     return False  # unknown tool: deny by default
 
 
-def ngram_replay(sessions, order: int = 2, k: int = 2) -> ReplayResult:
+def ngram_replay(sessions, order: int = 2, k: int = 2, spec: SpeculationConfig | None = None,
+                 train_only: list[list[RecordedCall]] | None = None) -> ReplayResult:
     """Replay the n-gram baseline."""
-    return replay(sessions, lambda: NGramPredictor(order), lambda p, s: p.train(s), k)
+    return replay(sessions, lambda: NGramPredictor(order), lambda p, s: p.train(s), k, spec,
+                  train_only=train_only)
 
 
 def result_replay(sessions, order: int = 2, k: int = 2, sie: SIEClient | None = None,
-                  entities: SIEClient | None = None) -> ReplayResult:
+                  entities: SIEClient | None = None, spec: SpeculationConfig | None = None,
+                  online: bool = False, past_only: bool = False,
+                  train_only: list[list[RecordedCall]] | None = None) -> ReplayResult:
     """Replay the result-aware predictor (optionally SIE-reranked, optionally with GLiNER entities)."""
     return replay(sessions, lambda: ResultAwarePredictor(order, sie, entities=entities),
-                  lambda p, s: p.train(s), k)
+                  lambda p, s: p.train(s), k, spec, online, past_only, train_only)
 
 
 def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, kind: str = "ngram",
                  sie: SIEClient | None = None, console: Console | None = None,
-                 entities: SIEClient | None = None) -> None:
-    """Print replay metrics for one predictor over one or more ledgers."""
+                 entities: SIEClient | None = None, spec: SpeculationConfig | None = None,
+                 train_paths: list[str | Path] | None = None) -> None:
+    """Print replay metrics for one predictor over one or more ledgers (held out from ``train_paths`` if given,
+    else leave-one-session-out)."""
     console = console or Console(width=100)
     sessions = [s for p in paths for s in sessions_from_events(read_ledger(p))]
-    r = (result_replay(sessions, order, k, sie, entities) if kind == "result"
-         else ngram_replay(sessions, order, k))
+    train = [s for p in train_paths or [] for s in sessions_from_events(read_ledger(p))] or None
+    r = (result_replay(sessions, order, k, sie, entities, spec, train_only=train) if kind == "result"
+         else ngram_replay(sessions, order, k, spec, train_only=train))
     label = kind + ("+rerank" if sie else "") + ("+gliner" if entities else "")
-    t = Table(title=f"Replay: {label}(order={order}, k={k}) over {len(sessions)} sessions")
+    how = f"trained on {len(train)} other sessions" if train else "leave-one-session-out"
+    t = Table(title=f"Replay: {label}(order={order}, k={k}) over {len(sessions)} sessions, {how}")
     t.add_column("metric")
     t.add_column("value", justify="right")
     pct = lambda v: "-" if v is None else f"{v:.0%}"

@@ -10,7 +10,7 @@ predictor:
   sie_entities: false      # pull arguments out of prose results with GLiNER (sends redacted results to SIE)
 speculation:
   max_parallel: 4
-  min_score: 0.25
+  min_score: 0.35       # scores are calibrated: about the chance a guess is used
   ttl_seconds: 30
   lossless_check_rate: 0.2
 upstreams:

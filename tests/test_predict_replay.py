@@ -271,3 +271,71 @@ def test_calls_made_at_once_count_once_as_waiting():
     from specproxy.replay import time_covered
     assert time_covered([(0, 2), (0.1, 3), (5, 6)]) == pytest.approx(4)   # one slow miss hides a fast hit
     assert time_covered([(5, 6), (0, 4), (1, 2)]) == pytest.approx(5)
+
+
+def test_calibration_learns_that_late_list_items_are_rarely_opened():
+    """The agent always opens the first two of five: guesses for items 3-5 score low, out of sample."""
+    p = ResultAwarePredictor()
+    p.train([triage_session(list(range(n, n + 5))) for n in range(10, 90, 10)])
+    hist = [Call("list_issues", {"owner": "x", "repo": "y"}, issues_json(101, 102, 103, 104, 105))]
+    scores = {c.call.args["issue_number"]: c.score for c in p.predict(hist, 5)}
+    assert scores[101] > 0.8 and scores[102] > 0.8
+    assert all(scores.get(n, 0) < 0.35 for n in (103, 104, 105))
+
+
+def test_calibration_scores_memorised_ngram_guesses_low():
+    """The n-gram only repeats calls it has seen: on a new repo that's never what comes next."""
+    p = ResultAwarePredictor()
+    p.train([triage_session([n, n + 1]) for n in range(10, 90, 10)])
+    hist = [Call("list_issues", {"owner": "x", "repo": "y"}, "no numbers here")]
+    assert all(c.score < 0.35 for c in p.predict(hist, 4))
+
+
+def _past_use(folder, name="ledger-20260101-000000.jsonl"):
+    """A ledger the proxy wrote on an earlier run: list_items, then get_item item-1, twice."""
+    led = Ledger(folder / name)
+    for sid in ("a", "b"):
+        led.log("session_start", sid)
+        led.log("request_received", sid, call_id=1, tool="list_items", args={}, think_gap=None)
+        led.log("upstream_end", sid, call_id=1, duration=0.5, result="item-1 item-2")
+        led.log("request_received", sid, call_id=2, tool="get_item", args={"id": "item-1"}, think_gap=1.0)
+        led.log("upstream_end", sid, call_id=2, duration=0.5, result="one")
+    led.close()
+
+
+async def test_learns_from_its_own_past_ledgers(tmp_path):
+    """No train_ledgers at all: the proxy still guesses, from the ledgers it wrote before."""
+    own = tmp_path / "own"
+    _past_use(own)
+    cfg = Config(mode="shadow", ledger_dir=str(own), eligibility=EligibilityConfig(blocklist_patterns=["delete"]),
+                 upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
+    async with running_proxy(tmp_path, cfg) as (client, _, ledger):
+        await asyncio.sleep(0.5)  # background training on past use
+        await client.call_tool("list_items", {})
+        await asyncio.sleep(0.3)
+        await client.call_tool("get_item", {"id": "item-1"})
+    assert events(ledger, "predictor_trained")[0]["own"] == 2
+    assert "would_hit" in [e["event"] for e in events(ledger)]
+
+
+async def test_learn_from_use_off_means_no_guesses(tmp_path):
+    own = tmp_path / "own"
+    _past_use(own)
+    cfg = Config(mode="shadow", ledger_dir=str(own), predictor=PredictorConfig(learn_from_use=False),
+                 eligibility=EligibilityConfig(blocklist_patterns=["delete"]),
+                 upstreams=[fake_upstream(env={"FAKE_CALL_LOG": str(tmp_path / "calls.jsonl")})])
+    async with running_proxy(tmp_path, cfg) as (client, _, ledger):
+        await asyncio.sleep(0.5)
+        await client.call_tool("list_items", {})
+        await asyncio.sleep(0.3)
+        await client.call_tool("get_item", {"id": "item-1"})
+    assert not events(ledger, "predictor_trained") and not events(ledger, "would_hit")
+
+
+def test_held_out_replay_scores_only_the_test_sessions():
+    to_rc = lambda s: [RecordedCall(c.tool, c.args, 1.0, 1.0, True, c.result) for c in s]
+    train = [to_rc(triage_session(n)) for n in ([5, 4], [9, 8], [3, 2])]
+    test = [to_rc(triage_session([70, 71]))]
+    r = result_replay(test, k=2, train_only=train)
+    assert r.calls == 2 and r.hits == 2          # one test session: both opens guessed from the list
+    assert result_replay(test, k=2).hits == 0    # alone, there is nothing to learn from

@@ -104,8 +104,8 @@ Reproduce with `uv run specproxy eval-classifier -c specproxy.yaml`.
 
 | | |
 |---|---|
-| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · SIE reranker, GLiNER argument extraction and read-only classifier · 81 tests; the end-to-end ones run a small MCP server as a real subprocess |
-| **Next** | Learning while in use, instead of only from recorded sessions · more kinds of tasks and tool servers |
+| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · held-out test sessions · calibrated scores · learning from use · SIE reranker, GLiNER argument extraction and read-only classifier · 89 tests; the end-to-end ones run a small MCP server as a real subprocess |
+| **Next** | Predicting the next web page · more kinds of tasks and tool servers |
 
 ## Quick start
 
@@ -191,6 +191,31 @@ sessions we have. If an agent opens three items at once, one wrong guess still c
 Read these as early numbers. The set is small, several tasks share a template, and the predictor was improved
 after looking at these sessions. Early calls also count against a server's rate limit.
 
+### On sessions it was never tuned on
+
+So 18 more were recorded afterwards, on repos none of the 24 used (psf/black, tokio-rs/axum, python-poetry/poetry,
+aio-libs/aiohttp, expressjs/express, sveltejs/svelte, fastapi/sqlmodel) and six new websites. The predictor
+learns only from the first 24 and is scored only on these.
+
+| Held out: 18 sessions, 52 calls | Before calibration | Now |
+|---|---|---|
+| Hits | 21 | 23 |
+| Early calls / never used | 56 / 35 | 45 / 22 |
+| Wasted per hit | 1.7 | **1.0** (0.8 after learning from the earlier held-out sessions) |
+| Less waiting, 12 GitHub sessions | 29% | **31%** |
+| Less waiting, 6 web sessions | 0% | 0% |
+
+GitHub list-then-open work carries over to repos it has never seen. Web pages don't, and they are 69 of the 106
+seconds of waiting.
+
+**Fewer wasted calls.** A guess's score is now calibrated: after training, the predictor guesses its own training
+sessions out of sample and records, per kind of guess (after `list_issues`, `issue_read` of the 4th item), how often
+such a guess was really used. `speculation.min_score: 0.35` then means "launch only guesses used about a third of
+the time or more". On the 24 sessions this cut wasted calls from 76 to 25 for the same time saved (15.5% vs 15.7%).
+
+**Learning from use.** With `predictor.learn_from_use` (on by default) the proxy also learns, in the background,
+from its own past ledgers in `ledger_dir`, so it gets better the more it is used without recording anything.
+
 ## Measuring it
 
 Every proxy run writes a JSONL ledger to `ledger_dir`: each call's arguments, tool time and **think gap** (time
@@ -199,9 +224,12 @@ results are redacted before they are stored.
 
 ```sh
 uv run python scripts/record_sessions.py                    # record 24 read-only sessions with Claude Code
+uv run python scripts/record_sessions.py --set heldout      # the 18 held-out ones, into data/heldout
 uv run specproxy analyze data/*.jsonl                       # calls, think gaps, oracle ceiling
 uv run specproxy replay  data/*.jsonl --predictor ngram     # baseline
 uv run specproxy replay  data/*.jsonl --predictor result    # result-aware
+uv run specproxy replay  data/heldout/*.jsonl --train data/sessions/*.jsonl --predictor result  # held-out test
+uv run specproxy replay  data/*.jsonl --predictor result --min-score 0.25   # try another launch threshold
 uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --use entities  # + GLiNER
 uv run specproxy replay  data/*.jsonl --predictor result --sie specproxy.yaml --use both      # + GLiNER + reranker
 ```

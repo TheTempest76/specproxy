@@ -105,6 +105,8 @@ class Demo:
                 cfg.mode = mode
                 cfg.speculation.lossless_check_rate = 0  # the lanes are compared call by call instead
                 cfg.predictor.train_ledgers = []
+                cfg.predictor.learn_from_use = False  # past demo runs hold the very session being played
+                cfg.predictor.learn_live = False
                 ledger = TapLedger(self.out_dir / f"{stamp}-{lane}.jsonl", cfg.secret_values(),
                                    (lambda e, f: self.emit(e, **f)) if lane == "on" else (lambda e, f: None))
                 proxy = Proxy(cfg, ledger)

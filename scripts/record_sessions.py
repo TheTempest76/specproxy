@@ -1,6 +1,6 @@
 """Record real agent sessions: headless Claude Code runs whose only tools go through SpecProxy.
 
-    uv run python scripts/record_sessions.py --out data/sessions [--only N] [--model sonnet]
+    uv run python scripts/record_sessions.py [--set train|heldout] [--out DIR] [--only N] [--model sonnet]
 
 Read-only twice over: GitHub's server runs with GITHUB_READ_ONLY, and only the read tools below are allowed.
 Each task writes one ledger, in `mode: off`, so tool times and think gaps are untouched by speculation.
@@ -41,6 +41,29 @@ TASKS = [TRIAGE.format(r) for r in (
     "Find open issues about Windows paths in astral-sh/ruff and read the two most relevant.",
 ]
 
+# Held out: recorded after the predictor was built, never used to tune it. New repos, new wording, more web.
+HELDOUT = [
+    "Which open issues in psf/black have the most comments? Open each of the top three to read its discussion, then tell me what each is about.",
+    "Show me the 5 newest open issues in tokio-rs/axum and read the two newest in full.",
+    "In python-poetry/poetry, list 5 open issues sorted by comments, then open each of the top three to read it in full and give a short digest.",
+    "Review the two newest open pull requests in aio-libs/aiohttp: list the open PRs first, then read each one.",
+    "What are the newest open pull requests in expressjs/express? Pick the latest two, open each one to read its diff, and explain what they change.",
+    "Summarise the five latest commits on sveltejs/svelte, opening the two that look largest.",
+    "What has been committed to fastapi/sqlmodel recently? Check the last 5 commits and inspect two of them.",
+    "Summarise the newest release of psf/black and open one pull request it references.",
+    "Find the latest release of python-poetry/poetry, then read one pull request from its notes.",
+    "Open the README of psf/black, follow it to the repository file about configuration, and summarise that file.",
+    "Read the README of tokio-rs/axum, then open the examples or docs file it recommends first.",
+    "Search aio-libs/aiohttp for open issues about websocket timeouts and read the two most relevant.",
+    "Fetch https://docs.python.org/3/tutorial/ and then the page it links about classes; summarise both.",
+    "Fetch https://fastapi.tiangolo.com/ and then open its tutorial's first-steps page; summarise both.",
+    "Fetch https://docs.djangoproject.com/en/stable/ then follow its link to tutorial part 1 and summarise it.",
+    "Fetch https://htmx.org/docs/ then open the page it links for examples and summarise both.",
+    "Fetch https://pandas.pydata.org/docs/ then open its getting started page and summarise both.",
+    "Fetch https://www.rust-lang.org/learn then open the book it recommends and summarise its introduction.",
+]
+SETS = {"train": TASKS, "heldout": HELDOUT}
+
 
 def recording_config(path: Path) -> None:
     """The example config, recording only, with GitHub's server forced read-only."""
@@ -54,16 +77,17 @@ def recording_config(path: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--out", type=Path, default=ROOT / "data/sessions")
+    p.add_argument("--set", choices=sorted(SETS), default="train", help="task list: train or heldout")
+    p.add_argument("--out", type=Path, default=None, help="default: data/sessions, or data/heldout for --set heldout")
     p.add_argument("--only", type=int, nargs="*", help="task numbers to run (default: all not yet recorded)")
     p.add_argument("--model", default="sonnet")
     a = p.parse_args()
-    out = a.out.resolve()
+    out = (a.out or ROOT / ("data/heldout" if a.set == "heldout" else "data/sessions")).resolve()
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:  # empty folder: no project instructions leak into the agent
         cfg = Path(tmp) / "proxy.yaml"
         recording_config(cfg)
-        for i, task in enumerate(TASKS):
+        for i, task in enumerate(SETS[a.set]):
             ledger = out / f"session-{i:02d}.jsonl"
             if (a.only is not None and i not in a.only) or (a.only is None and ledger.exists()):
                 continue

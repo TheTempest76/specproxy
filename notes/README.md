@@ -17,6 +17,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 10 | [Result-aware predictor + real SIE client](10-result-predictor-and-real-sie.md) | SIE client |
 | 11 | [Read-only classifier, scored vs GitHub](11-safety-classifier.md) | SIE classifier |
 | 12 | [Running early for real, results, demo](12-live-speculation-and-results.md) | M6, demo |
+| 13 | [A fair test, fewer wasted calls, learning from use](13-heldout-calibration-learning.md) | held-out, calibration |
 
 Done: everything in the original roadmap (eligibility, cache, shadow mode, replay, SIE, live speculation, lossless
-check, recorded sessions, demo). Next: learn while in use, and record more varied tasks.
+check, recorded sessions, demo), then held-out sessions, calibrated scores and learning from use (13).

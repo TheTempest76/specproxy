@@ -25,9 +25,13 @@ class Call:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A predicted next call with a confidence score in [0, 1]."""
+    """A predicted next call with a confidence score in [0, 1].
+
+    ``kind`` says what sort of guess it is, e.g. ``(after, tool, position)``: calibration learns per kind how
+    often such guesses were really used."""
     call: Call
     score: float
+    kind: tuple = field(default=(), compare=False)
 
 
 def _recent(calls: list[Call], arg: str):
@@ -153,6 +157,8 @@ def extract_values(result: str, source: str) -> list:
 
 LOOKBACK = 6  # how many calls back an argument may have come from
 CARRY = 0.9  # an argument is carried over (owner, repo) only if it nearly always repeats its last value
+PRIOR = 2.0  # calibration: how many observed guesses the raw score is worth
+FOLDS = 4    # calibration is out-of-sample: each fold is guessed by a predictor trained on the others
 
 
 class ResultAwarePredictor:
@@ -166,6 +172,10 @@ class ResultAwarePredictor:
     Arguments that came from prose (a file path in a README, a package name on a web page) are learnt as
     ``entity:<label>`` sources and, given ``entities``, extracted live with GLiNER on SIE.
     Falls back to the n-gram baseline when it has nothing to say. SIE, if given, reorders the candidates.
+
+    Scores are calibrated: after learning, the predictor plays the training sessions and counts, per kind of
+    guess (previous tool, next tool, position in the list), how often such a guess was really asked for later.
+    A score is then close to a hit probability, so ``min_score`` decides how much waste is acceptable.
     """
 
     def __init__(self, order: int = 2, sie: SIEClient | None = None, per_tool: int = 5,
@@ -180,11 +190,16 @@ class ResultAwarePredictor:
         # (previous tool, next tool, argument) -> [times equal to its last value, times it had one]
         self._carried: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
         self._args_seen: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        self._used: dict[tuple, list[int]] = {}  # kind of guess -> [later asked for, made]
 
-    def train(self, sessions: list[list[Call]]) -> None:
-        """Learn tool transitions, argument sources, carried arguments and argument patterns."""
-        self.ngram.train(sessions)
-        for calls in sessions:
+    def train(self, sessions: list[list[Call]], calibrate: bool = True, live: list[Call] | None = None) -> None:
+        """Learn tool transitions, argument sources, carried arguments and argument patterns, then calibrate.
+
+        ``live`` is the session in progress: its structure is learnt (a transition seen once can be guessed the
+        second time), but it is left out of calibration, since its later calls haven't happened yet."""
+        everything = sessions + ([live] if live else [])
+        self.ngram.train(everything)
+        for calls in everything:
             seen: set[str] = set()  # string argument values the session has used so far
             for i, nxt in enumerate(calls):
                 if i > 0:
@@ -200,6 +215,31 @@ class ResultAwarePredictor:
                             self._carried[where][0] += last == val
                             self._carried[where][1] += 1
                 seen.update(v for v in nxt.args.values() if isinstance(v, str))
+        if calibrate:
+            self._calibrate(sessions)
+
+    def _calibrate(self, sessions: list[list[Call]], k: int = 8) -> None:
+        """Was each kind of guess asked for later in the session? Counted out-of-sample: each fold of the
+        training sessions is guessed by a predictor trained on the other folds, so a call isn't "predicted"
+        just because it was memorised. Without GLiNER (no SIE calls while training)."""
+        used: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
+        folds = min(FOLDS, len(sessions))
+        for f in range(folds if folds >= 2 else 0):
+            sub = ResultAwarePredictor(self.ngram.order, per_tool=self.per_tool)
+            sub.train([s for i, s in enumerate(sessions) if i % folds != f], calibrate=False)
+            for calls in (s for i, s in enumerate(sessions) if i % folds == f):
+                for i in range(len(calls) - 1):
+                    later = {c.key for c in calls[i + 1:]}
+                    for c in sub._ranked(calls[:i + 1])[:k]:
+                        used[c.kind][0] += c.call.key in later
+                        used[c.kind][1] += 1
+        self._used = dict(used)
+
+    def calibrated(self, c: Candidate) -> float:
+        """Raw score pulled towards how often this kind of guess was used in training. A kind never seen in
+        calibration keeps its raw score: shrinking those towards the average cost half the hits in replay."""
+        hit, made = self._used.get(c.kind, (0, 0))
+        return (hit + PRIOR * c.score) / (made + PRIOR)
 
     @staticmethod
     def _find(earlier: list[Call], arg: str, val, seen: set[str]) -> set[tuple[str, str]]:
@@ -217,6 +257,12 @@ class ResultAwarePredictor:
     def predict(self, history: list[Call], k: int) -> list[Candidate]:
         if not history:
             return []
+        ranked = [Candidate(c.call, self.calibrated(c), c.kind) for c in self._ranked(history)]
+        ranked.sort(key=lambda c: -c.score)
+        return self._rerank(history[-1], ranked, k)
+
+    def _ranked(self, history: list[Call]) -> list[Candidate]:
+        """All candidates with raw scores, best first."""
         last = history[-1]
         done = {c.key for c in history}
         cands: dict[tuple[str, str], Candidate] = {}
@@ -224,19 +270,19 @@ class ResultAwarePredictor:
         if nexts:
             total = sum(nexts.values())
             for tool, n in nexts.most_common():
-                for args, share in self._fill(tool, history):
-                    c = Candidate(Call(tool, args), n / total * share)
+                for args, share, pos in self._fill(tool, history):
+                    c = Candidate(Call(tool, args), n / total * share, (last.tool, tool, pos))
                     if c.call.key in done:
                         continue
                     if c.call.key not in cands or cands[c.call.key].score < c.score:
                         cands[c.call.key] = c
-        for c in self.ngram.predict(history, k):  # baseline as a weaker fallback
-            cands.setdefault(c.call.key, Candidate(c.call, c.score * 0.5))
-        ranked = sorted(cands.values(), key=lambda c: -c.score)
-        return self._rerank(last, ranked, k)
+        for c in self.ngram.predict(history, 4):  # baseline as a weaker fallback
+            cands.setdefault(c.call.key, Candidate(c.call, c.score * 0.5, ("ngram", last.tool, c.call.tool)))
+        return sorted(cands.values(), key=lambda c: -c.score)
 
-    def _fill(self, tool: str, history: list[Call]) -> list[tuple[dict, float]]:
-        """Candidate arguments for ``tool`` with a weight each: every likely pattern x the next few values."""
+    def _fill(self, tool: str, history: list[Call]) -> list[tuple[dict, float, int]]:
+        """Candidate arguments for ``tool``: every likely pattern x the next few values, each with a weight and
+        its position in the result's list (the first issue in a list is opened more often than the fifth)."""
         prev = history[-1].tool
         seen_args = self._args_seen[(prev, tool)]
         sourced = {}
@@ -273,9 +319,10 @@ class ResultAwarePredictor:
         used = {canonical_json(c.args) for c in history if c.tool == tool}
         out = []
         values = [_like(v, example) for v in self._values(origin.result or "", src)]
-        for key, n in patterns.most_common(2):
-            fresh = [a for v in values if canonical_json(a := {**examples[key], arg: v}) not in used]
-            out += [(a, n / len(seen_args) * 0.8 ** j) for j, a in enumerate(fresh[:self.per_tool])]
+        for rank, (key, n) in enumerate(patterns.most_common(2)):
+            fresh = [(pos, a) for pos, v in enumerate(values)
+                     if canonical_json(a := {**examples[key], arg: v}) not in used]
+            out += [(a, n / len(seen_args) * 0.8 ** j, (rank, min(pos, 9))) for j, (pos, a) in enumerate(fresh[:self.per_tool])]
         return out
 
     def _values(self, result: str, src: str) -> list:

@@ -17,7 +17,7 @@ DEFAULT_BLOCKLIST = ["create", "update", "delete", "merge", "push", "write", "se
 
 class SpeculationConfig(BaseModel):
     max_parallel: int = 4           # speculative calls in flight at once
-    min_score: float = 0.25         # don't launch guesses the predictor is less sure of than this
+    min_score: float = 0.35         # calibrated: launch a guess only if about this likely to be used
     ttl_seconds: float = 30
     lossless_check_rate: float = 0.2
 
@@ -29,6 +29,9 @@ class PredictorConfig(BaseModel):
     train_ledgers: list[str] = Field(default_factory=list)  # recorded ledgers to learn from
     sie_rerank: bool = False        # reorder candidates with the SIE reranker (measure with replay first)
     sie_entities: bool = False      # pull arguments out of prose results with GLiNER on SIE
+    learn_from_use: bool = True     # also learn from this proxy's own past ledgers in ledger_dir
+    max_own_ledgers: int = 200      # newest ones only, so startup stays quick
+    learn_live: bool = False        # retrain on the session in progress (replay: no extra hits, more waste)
 
 
 class SIEConfig(BaseModel):

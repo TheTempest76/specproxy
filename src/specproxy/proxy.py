@@ -131,6 +131,8 @@ class Proxy:
         self._real_inflight: Counter[tuple] = Counter()  # forwarded calls in flight, by cache key
         self.sie = make_sie_client(cfg.sie)
         self.predictor = self._new_predictor()
+        self._training: list[list[Call]] = []  # what the predictor was trained on, for retraining
+        self._generation = 0  # bumped on reset_session: a retrain started before it must not swap in
         self._step = 0  # increments per request; a prediction is only applied to the step it was made for
         self._tasks: set[asyncio.Task] = set()  # background work (kept referenced until done)
         self._history: list[Call] = []
@@ -152,9 +154,11 @@ class Proxy:
         self.cache.clear("session_end")
         self._history, self._pending, self._last_response = [], set(), {}
         self._step += 1
+        self._generation += 1
         self.session_id = uuid.uuid4().hex[:8]
         self.predictor = self._new_predictor()
         self.predictor.train(training)
+        self._training = training
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -175,6 +179,8 @@ class Proxy:
             raise RuntimeError("no upstream MCP server could be started")
         await self.refresh_tools()
         self._train_predictor()
+        if self.cfg.mode != "off" and self.cfg.predictor.learn_from_use:
+            self._spawn(self._learn_from_use())
         p = self.cfg.predictor
         if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
             self.sie.warm_up(rerank=p.sie_rerank, entities=p.sie_entities)
@@ -194,6 +200,56 @@ class Proxy:
                 for path in paths:
                     sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
             self.predictor.train(sessions)
+            self._training = sessions
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _own_sessions(self) -> list[list[Call]]:
+        """This proxy's own past sessions: the newest ledgers in ledger_dir with results recorded, not counting
+        the one being written now or any already in train_ledgers."""
+        p = self.cfg.predictor
+        listed = set()
+        for pattern in p.train_ledgers:
+            q = Path(pattern)
+            listed |= {x.resolve() for x in (q.parent.glob(q.name) if any(ch in q.name for ch in "*?[") else [q])}
+        current = self.ledger.path.resolve() if self.ledger.path else None
+        paths = sorted(Path(self.cfg.ledger_dir).glob("ledger-*.jsonl"), key=lambda x: x.stat().st_mtime)
+        out = []
+        for path in paths[-p.max_own_ledgers:]:
+            if path.resolve() in listed or path.resolve() == current:
+                continue
+            for s in sessions_from_events(read_ledger(path)):
+                if len(s) >= 2 and any(c.result for c in s):
+                    out.append([c.call for c in s])
+        return out
+
+    async def _learn_from_use(self) -> None:
+        """Retrain in the background on train_ledgers plus past use, then swap the predictor in. Fail open."""
+        gen = self._generation
+        try:
+            own = await asyncio.to_thread(self._own_sessions)
+            if not own:
+                return
+            training = self._training + own
+            pred = self._new_predictor()
+            await asyncio.to_thread(pred.train, training)
+            if gen == self._generation:
+                self.predictor, self._training = pred, training
+                self.ledger.log("predictor_trained", self.session_id, sessions=len(training), own=len(own))
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _learn_live(self, history: list[Call]) -> None:
+        """learn_live: retrain on the training sessions plus the session so far (structure only). Fail open."""
+        gen = self._generation
+        try:
+            pred = self._new_predictor()
+            if isinstance(pred, ResultAwarePredictor):
+                await asyncio.to_thread(pred.train, self._training, True, history)
+            else:
+                await asyncio.to_thread(pred.train, self._training + [history])
+            if gen == self._generation:
+                self.predictor = pred
         except Exception:  # noqa: BLE001
             pass
 
@@ -428,6 +484,8 @@ class Proxy:
             self._history.append(Call(tool, args, text))
             if self.cfg.mode != "off":
                 self._spawn(self._predict_next(sid, self._history[-1], self._step))
+                if self.cfg.predictor.learn_live and len(self._history) >= 2:
+                    self._spawn(self._learn_live(list(self._history)))
         except Exception:  # noqa: BLE001 - prediction must never break forwarding
             pass
 
