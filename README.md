@@ -85,11 +85,19 @@ All models run on [Superlinked's inference engine (SIE)](https://superlinked.com
 | Order the candidate calls | `Qwen3-Reranker-0.6B`, 0.36 s warm | Built, measured, **off**: it lowered hits |
 | Is this tool read-only? | `DeBERTa-v3-large` zero-shot, veto only | Built, measured, **on** |
 | Arguments from prose pages | `gliner2-base` (GLiNER), 0.40 s warm | Built, opt-in: no extra hits on our sessions yet |
+| Tools never seen in training | `Qwen3-Embedding-4B`, once per tool list | Built, measured, **on**: 0 → 37 hits on unseen tool families |
 
 GLiNER runs only where the predictor learnt, from recorded sessions, that an argument came from prose. It
 only learns from values that are new to the session, so `repo=uv` showing up on every page isn't mistaken for
 an extracted value. JSON fields and URLs stay on regex, which is exact. Turn it on with
 `predictor.sie_entities: true`; without SIE it simply has no opinion and the other sources carry on.
+
+**Tools it has never seen.** Embeddings of tool names and descriptions do analogies, like *king − man + woman ≈
+queen*: `issue_read − list_issues + list_pull_requests` lands on `pull_request_read`, and `issue_number` maps to
+`pullNumber` through the input schema. So rules learnt on issues carry over to pull requests and commits without
+a single recorded call of them. Holding out each tool family in turn: 0 hits without it, 37 with
+`Qwen3-Embedding-4B`; bge-m3, arctic-embed-l and R3-0.6b got 0 to 6, because they pick the wrong analog
+([notes/14](notes/14-tool-transfer-embeddings.md)). The guesses still pass the same gate.
 
 The classifier runs once per tool list, in the background, so it never adds latency to a call. Scored on all
 94 tools of GitHub's official MCP server, with GitHub's own annotations hidden:

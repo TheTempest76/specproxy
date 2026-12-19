@@ -26,6 +26,7 @@ from .ledger import Ledger, args_hash, canonical_json, read_ledger
 from .predictor import Call, NGramPredictor, ResultAwarePredictor
 from .replay import sessions_from_events
 from .sie_client import make_sie_client
+from .transfer import ToolTransfer
 
 
 @dataclass
@@ -130,6 +131,7 @@ class Proxy:
         self._write_seq: Counter[str] = Counter()  # upstream -> non-eligible calls seen so far
         self._real_inflight: Counter[tuple] = Counter()  # forwarded calls in flight, by cache key
         self.sie = make_sie_client(cfg.sie)
+        self._transfer: ToolTransfer | None = None  # set once the tool list is embedded (sie_transfer)
         self.predictor = self._new_predictor()
         self._training: list[list[Call]] = []  # what the predictor was trained on, for retraining
         self._generation = 0  # bumped on reset_session: a retrain started before it must not swap in
@@ -145,7 +147,7 @@ class Proxy:
         if p.kind == "ngram":
             return NGramPredictor(p.order)
         return ResultAwarePredictor(p.order, self.sie if p.sie_rerank else None,
-                                    entities=self.sie if p.sie_entities else None)
+                                    entities=self.sie if p.sie_entities else None, transfer=self._transfer)
 
     async def reset_session(self, training: list[list[Call]]) -> None:
         """Start over as if a new agent had connected, with a predictor trained on ``training``. Keeps the
@@ -276,10 +278,27 @@ class Proxy:
             self.sie.prime([r.tool for r in self.routes.values()])
         except Exception:  # noqa: BLE001 - fail open
             pass
+        if self.cfg.predictor.sie_transfer and self.cfg.mode != "off":
+            self._spawn(self._prepare_transfer([r.tool for r in self.routes.values()]))
+
+    async def _prepare_transfer(self, tools: list[types.Tool]) -> None:
+        """Embed the tool list once, in the background, then let the predictor use it. Fail open."""
+        try:
+            tr = ToolTransfer(tools, self.sie.embed)
+            if await asyncio.to_thread(tr.prepare):
+                self._transfer = tr
+                if isinstance(self.predictor, ResultAwarePredictor):
+                    self.predictor.transfer = tr
+                self.ledger.log("transfer_ready", self.session_id, tools=len(tools))
+        except Exception:  # noqa: BLE001
+            pass
 
     async def close(self) -> None:
         await self._stop_tasks()
         self.cache.clear("session_end")
+        usage = getattr(self.sie, "usage", None)
+        if usage:
+            self.ledger.log("sie_usage", self.session_id, **{k.replace(" ", "_"): round(v, 3) for k, v in usage.items()})
         await self._stack.aclose()
         self.ledger.close()
 

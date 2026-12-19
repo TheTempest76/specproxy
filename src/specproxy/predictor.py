@@ -5,10 +5,11 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .ledger import canonical_json
 from .sie_client import SIEClient
+from .transfer import ToolTransfer
 
 
 @dataclass(frozen=True)
@@ -179,8 +180,9 @@ class ResultAwarePredictor:
     """
 
     def __init__(self, order: int = 2, sie: SIEClient | None = None, per_tool: int = 5,
-                 entities: SIEClient | None = None) -> None:
+                 entities: SIEClient | None = None, transfer: ToolTransfer | None = None) -> None:
         self.ngram = NGramPredictor(order)
+        self.transfer = transfer  # tools never seen in training: guess by analogy (transfer.py)
         self.sie = sie
         self.entities = entities
         self.per_tool = per_tool
@@ -267,23 +269,50 @@ class ResultAwarePredictor:
         done = {c.key for c in history}
         cands: dict[tuple[str, str], Candidate] = {}
         nexts = self._next_tool.get(last.tool)
+        found = self._transferred(history) if not nexts and self.transfer else []
         if nexts:
             total = sum(nexts.values())
             for tool, n in nexts.most_common():
                 for args, share, pos in self._fill(tool, history):
-                    c = Candidate(Call(tool, args), n / total * share, (last.tool, tool, pos))
-                    if c.call.key in done:
-                        continue
-                    if c.call.key not in cands or cands[c.call.key].score < c.score:
-                        cands[c.call.key] = c
+                    found.append(Candidate(Call(tool, args), n / total * share, (last.tool, tool, pos)))
+        for c in found:
+            if c.call.key in done:
+                continue
+            if c.call.key not in cands or cands[c.call.key].score < c.score:
+                cands[c.call.key] = c
         for c in self.ngram.predict(history, 4):  # baseline as a weaker fallback
             cands.setdefault(c.call.key, Candidate(c.call, c.score * 0.5, ("ngram", last.tool, c.call.tool)))
         return sorted(cands.values(), key=lambda c: -c.score)
 
-    def _fill(self, tool: str, history: list[Call]) -> list[tuple[dict, float, int]]:
+    def _transferred(self, history: list[Call]) -> list[Candidate]:
+        """The last tool was never seen in training: take the rules of the most similar learnt tool and map
+        them, tool and argument names, onto this server's tools (``ToolTransfer``)."""
+        last, tr = history[-1].tool, self.transfer
+        analog = tr.analog(last, self._next_tool)
+        if analog is None:
+            return []
+        prev = analog[0]
+        live = lambda t: (tr.counterpart(prev, t, last) or (t, 0.0))[0]  # learnt tool -> this server's
+        nexts = self._next_tool[prev]
+        total, out = sum(nexts.values()), []
+        for learnt, n in nexts.most_common(3):
+            tool = live(learnt)
+            every = {a for seen in self._args_seen[(prev, learnt)] for a in seen}
+            sourced = {a for (p, t, a) in self._sources if (p, t) == (prev, learnt)}
+            field = tr.arg_map(learnt, tool, every, sourced)  # list_commits has no "number": look in "sha"
+            for args, share, pos in self._fill(learnt, history, prev=prev, live=live, field=field.get):
+                mapped = {field[a]: v for a, v in args.items() if a in field}
+                if tr.fits(tool, mapped):
+                    out.append(Candidate(Call(tool, mapped), n / total * share, ("transfer", last, tool, pos)))
+        return out
+
+    def _fill(self, tool: str, history: list[Call], prev: str | None = None,
+              live: Callable[[str], str] | None = None,
+              field: Callable[[str], str | None] | None = None) -> list[tuple[dict, float, int]]:
         """Candidate arguments for ``tool``: every likely pattern x the next few values, each with a weight and
         its position in the result's list (the first issue in a list is opened more often than the fifth)."""
-        prev = history[-1].tool
+        prev = prev or history[-1].tool
+        live = live or (lambda t: t)  # learnt tool name -> the name it has in this session
         seen_args = self._args_seen[(prev, tool)]
         sourced = {}
         for name in {n for a in seen_args for n in a}:
@@ -297,7 +326,7 @@ class ResultAwarePredictor:
         if not sourced:
             return []
         arg, ((src_tool, src), _) = max(sourced.items(), key=lambda kv: kv[1][1])
-        origin = next((c for c in reversed(history) if c.tool == src_tool and c.result), None)
+        origin = next((c for c in reversed(history) if c.tool == live(src_tool) and c.result), None)
         if origin is None:
             return []
         # Patterns: the other arguments, with carried ones replaced by this session's value.
@@ -318,7 +347,10 @@ class ResultAwarePredictor:
         example = next(a[arg] for a in seen_args if arg in a)
         used = {canonical_json(c.args) for c in history if c.tool == tool}
         out = []
-        values = [_like(v, example) for v in self._values(origin.result or "", src)]
+        values = self._values(origin.result or "", src)
+        if not values and field and field(arg):  # transferred: the new result names the value after the argument
+            values = extract_values(origin.result or "", "json:" + field(arg))
+        values = [_like(v, example) for v in values]
         for rank, (key, n) in enumerate(patterns.most_common(2)):
             fresh = [(pos, a) for pos, v in enumerate(values)
                      if canonical_json(a := {**examples[key], arg: v}) not in used]

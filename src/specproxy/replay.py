@@ -228,24 +228,24 @@ def ngram_replay(sessions, order: int = 2, k: int = 2, spec: SpeculationConfig |
 def result_replay(sessions, order: int = 2, k: int = 2, sie: SIEClient | None = None,
                   entities: SIEClient | None = None, spec: SpeculationConfig | None = None,
                   online: bool = False, past_only: bool = False,
-                  train_only: list[list[RecordedCall]] | None = None) -> ReplayResult:
-    """Replay the result-aware predictor (optionally SIE-reranked, optionally with GLiNER entities)."""
-    return replay(sessions, lambda: ResultAwarePredictor(order, sie, entities=entities),
+                  train_only: list[list[RecordedCall]] | None = None, transfer=None) -> ReplayResult:
+    """Replay the result-aware predictor (optionally SIE-reranked, with GLiNER entities, with tool transfer)."""
+    return replay(sessions, lambda: ResultAwarePredictor(order, sie, entities=entities, transfer=transfer),
                   lambda p, s: p.train(s), k, spec, online, past_only, train_only)
 
 
 def print_replay(paths: list[str | Path], order: int = 2, k: int = 2, kind: str = "ngram",
                  sie: SIEClient | None = None, console: Console | None = None,
                  entities: SIEClient | None = None, spec: SpeculationConfig | None = None,
-                 train_paths: list[str | Path] | None = None) -> None:
+                 train_paths: list[str | Path] | None = None, transfer=None) -> None:
     """Print replay metrics for one predictor over one or more ledgers (held out from ``train_paths`` if given,
     else leave-one-session-out)."""
     console = console or Console(width=100)
     sessions = [s for p in paths for s in sessions_from_events(read_ledger(p))]
     train = [s for p in train_paths or [] for s in sessions_from_events(read_ledger(p))] or None
-    r = (result_replay(sessions, order, k, sie, entities, spec, train_only=train) if kind == "result"
+    r = (result_replay(sessions, order, k, sie, entities, spec, train_only=train, transfer=transfer) if kind == "result"
          else ngram_replay(sessions, order, k, spec, train_only=train))
-    label = kind + ("+rerank" if sie else "") + ("+gliner" if entities else "")
+    label = kind + ("+rerank" if sie else "") + ("+gliner" if entities else "") + ("+transfer" if transfer else "")
     how = f"trained on {len(train)} other sessions" if train else "leave-one-session-out"
     t = Table(title=f"Replay: {label}(order={order}, k={k}) over {len(sessions)} sessions, {how}")
     t.add_column("metric")

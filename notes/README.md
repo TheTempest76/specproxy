@@ -18,6 +18,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 11 | [Read-only classifier, scored vs GitHub](11-safety-classifier.md) | SIE classifier |
 | 12 | [Running early for real, results, demo](12-live-speculation-and-results.md) | M6, demo |
 | 13 | [A fair test, fewer wasted calls, learning from use](13-heldout-calibration-learning.md) | held-out, calibration |
+| 14 | [Guessing on tools it has never seen](14-tool-transfer-embeddings.md) | SIE embeddings |
 
 Done: everything in the original roadmap (eligibility, cache, shadow mode, replay, SIE, live speculation, lossless
 check, recorded sessions, demo), then held-out sessions, calibrated scores and learning from use (13).

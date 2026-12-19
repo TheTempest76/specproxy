@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import anyio
 
@@ -23,12 +24,14 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("-k", type=int, default=4)
     r.add_argument("--predictor", choices=["ngram", "result"], default="ngram")
     r.add_argument("--min-score", type=float, default=None, help="launch threshold (default: the config's)")
+    r.add_argument("--tools", default=None, metavar="JSON",
+                   help="tool list (scripts/dump_tools.py): with --sie, guess on unseen tools by embedding analogy")
     r.add_argument("--train", nargs="+", default=None, metavar="LEDGER",
                    help="learn only from these and score the others (held-out test); default leave-one-out")
     r.add_argument("--sie", metavar="CONFIG", default=None,
                    help="use SIE with this config's sie: section (sends redacted results to SIE)")
-    r.add_argument("--use", choices=["rerank", "entities", "both"], default="rerank",
-                   help="with --sie: rerank candidates, pull prose arguments with GLiNER, or both")
+    r.add_argument("--use", choices=["rerank", "entities", "both", "none"], default="rerank",
+                   help="with --sie: rerank candidates, pull prose arguments with GLiNER, both, or none (e.g. --tools only)")
     e = sub.add_parser("eval-classifier", help="score read-only classifiers against upstream tool annotations")
     e.add_argument("-c", "--config", default="specproxy.yaml")
     e.add_argument("--model", action="append", default=None, help="SIE zero-shot model (repeatable)")
@@ -66,12 +69,18 @@ def main(argv: list[str] | None = None) -> None:
             if hasattr(sie, "warm_up"):
                 # offline: wait for capacity on the first call instead of skipping
                 sie._warm = sie._entities_warm = True
+        transfer = None
+        if args.tools and sie is not None:
+            import json
+            from .transfer import ToolTransfer
+            transfer = ToolTransfer(json.loads(Path(args.tools).read_text(encoding="utf-8")), sie.embed)
+            transfer = transfer if transfer.prepare() else None
         rerank = sie if args.use in ("rerank", "both") else None
         entities = sie if args.use in ("entities", "both") else None
         from .config import SpeculationConfig
         spec = SpeculationConfig() if args.min_score is None else SpeculationConfig(min_score=args.min_score)
         print_replay(args.ledgers, args.order, args.k, args.predictor, rerank, entities=entities, spec=spec,
-                     train_paths=args.train)
+                     train_paths=args.train, transfer=transfer)
 
 
 if __name__ == "__main__":

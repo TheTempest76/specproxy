@@ -62,7 +62,28 @@ HELDOUT = [
     "Fetch https://pandas.pydata.org/docs/ then open its getting started page and summarise both.",
     "Fetch https://www.rust-lang.org/learn then open the book it recommends and summarise its introduction.",
 ]
-SETS = {"train": TASKS, "heldout": HELDOUT}
+# Web pages where the next page must come from a link on the first one: data for predicting the next page.
+_LINKED = ("Fetch {0} and then open the page its {1} link points to. Use only a link found on that page, don't "
+           "guess addresses. Summarise both pages in two sentences each.")
+WEB = [_LINKED.format(u, what) for u, what in (
+    ("https://requests.readthedocs.io/en/latest/", "Quickstart"),
+    ("https://flask.palletsprojects.com/en/stable/", "tutorial"),
+    ("https://docs.pydantic.dev/latest/", "'Why use Pydantic'"),
+    ("https://docs.celeryq.dev/en/stable/", "Getting Started"),
+    ("https://numpy.org/doc/stable/", "absolute beginners"),
+    ("https://scikit-learn.org/stable/", "Getting Started"),
+    ("https://docs.aiohttp.org/en/stable/", "client quickstart"),
+    ("https://typer.tiangolo.com/", "tutorial"),
+    ("https://click.palletsprojects.com/en/stable/", "quickstart"),
+    ("https://www.attrs.org/en/stable/", "overview"),
+    ("https://docs.docker.com/get-started/", "first guide"),
+    ("https://kubernetes.io/docs/home/", "tutorials"),
+    ("https://go.dev/doc/", "getting started tutorial"),
+    ("https://nodejs.org/en/learn", "introduction"),
+    ("https://docs.sqlalchemy.org/en/20/", "unified tutorial"),
+    ("https://www.djangoproject.com/start/", "installation guide"),
+)]
+SETS = {"train": TASKS, "heldout": HELDOUT, "web": WEB}
 
 
 def recording_config(path: Path) -> None:
@@ -77,12 +98,12 @@ def recording_config(path: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--set", choices=sorted(SETS), default="train", help="task list: train or heldout")
-    p.add_argument("--out", type=Path, default=None, help="default: data/sessions, or data/heldout for --set heldout")
+    p.add_argument("--set", choices=sorted(SETS), default="train", help="task list: train, heldout or web")
+    p.add_argument("--out", type=Path, default=None, help="default: data/sessions, data/heldout or data/web")
     p.add_argument("--only", type=int, nargs="*", help="task numbers to run (default: all not yet recorded)")
     p.add_argument("--model", default="sonnet")
     a = p.parse_args()
-    out = (a.out or ROOT / ("data/heldout" if a.set == "heldout" else "data/sessions")).resolve()
+    out = (a.out or ROOT / {"train": "data/sessions", "heldout": "data/heldout", "web": "data/web"}[a.set]).resolve()
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:  # empty folder: no project instructions leak into the agent
         cfg = Path(tmp) / "proxy.yaml"

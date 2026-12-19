@@ -1,14 +1,17 @@
 """The SIE (Superlinked Inference Engine) seam: abstract client, local stub, and the real client.
 
 SIE is an inference server (embed / rerank / extract). SpecProxy uses it to rerank predicted calls, to pull
-arguments out of prose results (GLiNER), and as a veto-only read-only classifier.
+arguments out of prose results (GLiNER), as a veto-only read-only classifier, and for embeddings of tools and
+links (guessing calls on tools never seen in training, and the next web page).
 Every method fails open: an error or timeout returns "no opinion" and never raises into the proxy.
 """
 from __future__ import annotations
 
 import re
 import threading
+import time
 from abc import ABC, abstractmethod
+from collections import Counter
 
 import mcp_types as types
 
@@ -30,6 +33,10 @@ class SIEClient(ABC):
 
     def extract_entities(self, text: str, labels: list[str]) -> dict[str, list[str]] | None:
         """Spans of ``text`` for each label, in document order, or None for "no opinion"."""
+        return None
+
+    def embed(self, texts: list[str], model: str | None = None) -> list[list[float]] | None:
+        """Unit-length dense vectors for ``texts`` (same order), or None for "no opinion"."""
         return None
 
     def prime(self, tools: list[types.Tool]) -> None:
@@ -104,6 +111,8 @@ class SuperlinkedSIEClient(SIEClient):
         self._warm = False            # reranker loaded
         self._entities_warm = False   # GLiNER loaded
         self._read_scores: dict[str, float] = {}
+        self._vectors: dict[tuple[str, str], list[float]] = {}  # (model, text) -> unit vector
+        self.usage: Counter = Counter()  # "<method> calls|items|seconds" -> totals, to see what SIE costs
 
     def classify_read_only(self, tool: types.Tool, args: dict) -> bool:
         if not self._stub.classify_read_only(tool, args):
@@ -139,9 +148,11 @@ class SuperlinkedSIEClient(SIEClient):
         if not docs or not self._warm:
             return None  # a cold model takes minutes; until warm-up succeeds, no opinion
         try:
+            t0 = time.monotonic()
             res = self._sdk.score(self.cfg.rerank_model, {"text": query},
                                   [{"id": str(i), "text": d} for i, d in enumerate(docs)],
                                   wait_for_capacity=False, provision_timeout_s=self.cfg.timeout_s)
+            self._count("score", len(docs), time.monotonic() - t0)
             by_id = {e["item_id"]: float(e["score"]) for e in res.get("scores", [])}
             return [by_id[str(i)] for i in range(len(docs))] if len(by_id) == len(docs) else None
         except Exception:  # noqa: BLE001 - fail open
@@ -152,11 +163,37 @@ class SuperlinkedSIEClient(SIEClient):
             return None  # cold: no opinion rather than a multi-minute wait
         try:
             windows = text_windows(text)
+            t0 = time.monotonic()
             res = self._sdk.extract(self.cfg.entity_model, [{"id": str(i), "text": w} for i, w in enumerate(windows)],
                                     labels=labels, wait_for_capacity=False, provision_timeout_s=self.cfg.timeout_s)
+            self._count("extract", len(windows), time.monotonic() - t0)
             return entities_by_label(res if isinstance(res, list) else [res], labels, self.cfg.entity_threshold)
         except Exception:  # noqa: BLE001 - fail open
             return None
+
+    def embed(self, texts: list[str], model: str | None = None, background: bool = True) -> list[list[float]] | None:
+        """Dense embeddings, cached per text. Tool and link texts repeat, so most calls cost nothing.
+        ``background``: the generous-timeout client (tool lists); else the request-path one. Fails open."""
+        model = model or self.cfg.embed_model
+        todo = list(dict.fromkeys(t for t in texts if (model, t) not in self._vectors))
+        try:
+            sdk = self._sdk_bg if background else self._sdk
+            for i in range(0, len(todo), 64):
+                chunk = todo[i:i + 64]
+                t0 = time.monotonic()
+                res = sdk.encode(model, [{"id": str(j), "text": t} for j, t in enumerate(chunk)],
+                                 wait_for_capacity=background, provision_timeout_s=600 if background else self.cfg.timeout_s)
+                self._count("encode", len(chunk), time.monotonic() - t0)
+                for t, r in zip(chunk, res if isinstance(res, list) else [res]):
+                    self._vectors[(model, t)] = unit([float(x) for x in r["dense"]])
+            return [self._vectors[(model, t)] for t in texts]
+        except Exception:  # noqa: BLE001 - fail open
+            return None
+
+    def _count(self, method: str, items: int, seconds: float) -> None:
+        self.usage[f"{method} calls"] += 1
+        self.usage[f"{method} items"] += items
+        self.usage[f"{method} seconds"] += seconds
 
     def warm_up(self, rerank: bool = True, entities: bool = False) -> None:
         """Load the models in the background (a cold start can take minutes)."""
@@ -176,6 +213,12 @@ class SuperlinkedSIEClient(SIEClient):
                 except Exception:  # noqa: BLE001 - stays cold: extract_entities keeps returning None
                     pass
         threading.Thread(target=run, name="sie-warmup", daemon=True).start()
+
+
+def unit(v: list[float]) -> list[float]:
+    """``v`` scaled to length 1 (a zero vector stays zero)."""
+    n = sum(x * x for x in v) ** 0.5
+    return [x / n for x in v] if n else v
 
 
 def entities_by_label(results: list[dict], labels: list[str], threshold: float) -> dict[str, list[str]]:
