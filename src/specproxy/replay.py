@@ -31,6 +31,7 @@ class RecordedCall:
     result: str | None = None   # present when the ledger was recorded with record_results
     start: float | None = None  # ledger clock when the agent asked; None: assume one call after another
     tools: dict[str, bool] = field(default_factory=dict)  # the session's eligibility map
+    opening: float = 0.0        # first call only: from the proxy being ready to the agent's first call
 
     @property
     def call(self) -> Call:
@@ -66,11 +67,13 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
     """Group ledger events into per-session ordered call lists. Uses the ``eligible`` map from
     session_start when present; ledgers without it are treated as all-eligible."""
     elig: dict[str, dict] = {}
+    began: dict[str, float | None] = {}
     raw: dict[str, dict[int, dict]] = {}
     for e in events:
         sid = e.get("session") or "?"
         if e["event"] == "session_start":
             elig[sid] = e.get("eligible") or {}
+            began[sid] = e.get("t")
         elif e["event"] == "request_received":
             raw.setdefault(sid, {})[e["call_id"]] = {"tool": e["tool"], "args": e.get("args") or {},
                                                       "gap": e.get("think_gap"), "duration": None, "start": e.get("t"),
@@ -86,6 +89,9 @@ def sessions_from_events(events: list[dict]) -> list[list[RecordedCall]]:
         out.append([RecordedCall(c["tool"], c["args"], c["gap"], c["duration"], emap.get(c["tool"], True),
                                  c["result"], c["start"], emap)
                     for _, c in sorted(calls.items())])
+        first = out[-1][0]
+        if began.get(sid) is not None and first.start is not None:
+            first.opening = max(0.0, first.start - began[sid])
     return out
 
 

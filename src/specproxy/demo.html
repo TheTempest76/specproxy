@@ -16,7 +16,7 @@ main { max-width:1500px; margin:0 auto; padding:24px 32px 40px; }
 h1,h2,.num { font-family:"Space Grotesk","Segoe UI",sans-serif; font-weight:700; margin:0; }
 h1 { font-size:34px; } h2 { font-size:22px; }
 code,.mono { font-family:"JetBrains Mono",Consolas,monospace; font-size:.9em; }
-header { display:flex; flex-wrap:wrap; gap:12px 28px; align-items:end; margin-bottom:18px; }
+header { display:flex; flex-wrap:wrap; gap:12px 10px; align-items:center; margin-bottom:10px; }
 header h1 { margin-right:auto; }
 button,select { font:inherit; font-size:16px; padding:9px 13px; border-radius:8px; border:1.5px solid var(--ink);
   background:transparent; color:var(--ink); }
@@ -24,7 +24,7 @@ button { font-weight:600; cursor:pointer; }
 button.go { background:var(--ink); color:var(--paper); }
 button:disabled { opacity:.45; cursor:default; }
 button:focus-visible,select:focus-visible { outline:3px solid var(--amber); outline-offset:2px; }
-select { width:310px; max-width:100%; }
+select { width:560px; max-width:100%; background:#fff; }
 #status { color:var(--soft); margin:0 0 16px; min-height:1.45em; }
 .lane { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px 22px; margin-bottom:14px; }
 .lane.on { border:2px solid var(--ink); }
@@ -40,20 +40,22 @@ select { width:310px; max-width:100%; }
 .seg { position:absolute; top:0; height:34px; min-width:3px; border-radius:5px; font-size:14px; font-weight:600;
   line-height:34px; padding:0 8px; white-space:nowrap; overflow:hidden; }
 .think { background:var(--ink); color:var(--paper); }
+.think.first { background:#3D4F73; }
+.axis { position:relative; height:20px; border-top:1px solid var(--line); overflow:hidden; }
+.axis i { position:absolute; top:0; padding-left:5px; border-left:1px solid var(--line); font-style:normal; font-size:13px;
+  line-height:20px; color:var(--soft); font-variant-numeric:tabular-nums; }
 .busy { background:var(--amber); color:var(--navy); }
 .early { height:26px; line-height:21px; border:2.5px dashed var(--rust); color:var(--rust); background:#fff; }
 .early.used { border-style:solid; background:#FBEBD9; }
 .early.waste { border-color:var(--line); color:var(--soft); }
 .hit { background:var(--rust); width:5px; padding:0; }
-.group { display:grid; grid-template-columns:minmax(0,310px) auto auto; gap:6px 8px; align-items:center; }
-.group[hidden] { display:none; }
-.group > span { color:var(--soft); font-size:16px; grid-column:1/-1; }
-#sie { display:none; background:#fff; border:2px solid var(--amber); border-radius:12px; padding:18px 22px; margin-bottom:16px; }
-#sie.show { display:block; }
+#sie { background:#fff; border:2px solid var(--amber); }
 #sie p { margin:6px 0 0; color:var(--soft); font-size:16px; }
-.why { display:grid; grid-template-columns:auto 1fr; gap:6px 18px; align-items:baseline; margin-top:14px; padding-top:12px;
+#whys { max-height:250px; overflow:auto; }
+.why { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; align-items:baseline; margin-top:12px; padding-top:10px;
   border-top:1px solid var(--line); }
-.why span { color:var(--soft); font-size:16px; }
+.why span { color:var(--soft); font-size:15px; }
+.why code { overflow-wrap:anywhere; }
 .why b { color:var(--rust); font-weight:600; }
 .legend { display:flex; flex-wrap:wrap; gap:8px 26px; color:var(--soft); font-size:16px; margin:2px 4px 16px; }
 .legend i { display:inline-block; width:26px; height:14px; border-radius:3px; margin-right:8px; vertical-align:-1px; }
@@ -62,8 +64,9 @@ select { width:310px; max-width:100%; }
 #result.show { display:flex; }
 #result div { font-size:16px; color:#BFC9D9; }
 #result .num { display:block; font-size:34px; color:var(--amber); }
-.below { display:grid; grid-template-columns:3fr 2fr; gap:16px; }
+.below { display:grid; grid-template-columns:4fr 4fr 3fr; gap:16px; align-items:start; }
 .panel { background:var(--panel); border-radius:12px; padding:18px 22px; min-width:0; }
+#feed,#whys,pre { scrollbar-width:thin; scrollbar-color:#B9B5A8 transparent; }
 #feed { list-style:none; margin:10px 0 0; padding:0; height:270px; overflow:auto; }
 #feed li { display:grid; grid-template-columns:64px 1fr; gap:10px; padding:6px 0; border-top:1px solid var(--line); }
 #feed time { color:var(--soft); font-variant-numeric:tabular-nums; }
@@ -74,7 +77,16 @@ select { width:310px; max-width:100%; }
 details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
 #tools { max-height:200px; overflow:auto; margin-top:8px; font-size:15px; }
 #tools div { display:flex; justify-content:space-between; gap:16px; border-top:1px solid var(--line); padding:4px 0; }
-@media (max-width:900px) { main{padding:16px} .below{grid-template-columns:1fr} .head{flex-wrap:wrap;gap:8px 20px}
+#answers { margin-top:16px; background:#fff; border:1px solid var(--line); }
+#answers[hidden] { display:none; }
+#answers details { border-top:1px solid var(--line); padding:8px 0; margin:0; }
+#answers summary { font-weight:400; }
+#answers summary b { color:var(--green); margin-left:12px; } #answers summary b.no { color:var(--rust); }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:8px; }
+.pair span { color:var(--soft); font-size:15px; }
+.pair pre { margin:4px 0 0; padding:12px; background:var(--paper); border-radius:8px; height:170px; overflow:auto;
+  white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.45 "JetBrains Mono",Consolas,monospace; }
+@media (max-width:1100px) { main{padding:16px} .below{grid-template-columns:1fr} .head{flex-wrap:wrap;gap:8px 20px}
   .head h2{width:100%} }
 </style>
 </head>
@@ -82,40 +94,35 @@ details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
 <main>
 <header>
   <h1>SpecProxy</h1>
-  <div class="group"><span>With and without SpecProxy</span>
-    <select id="pick" aria-label="Recorded session to replay"></select>
-    <button class="go" id="go" disabled>Run live</button>
-    <button id="saved" hidden>Show last run</button></div>
-  <div class="group" id="unseen" hidden><span>Tools it has never seen, with and without SIE embeddings</span>
-    <select id="upick" aria-label="Recorded session whose tools are hidden from training"></select>
-    <button class="go" id="ugo">Run live</button>
-    <button id="usaved" hidden>Show last run</button></div>
+  <select id="pick" aria-label="Recorded agent session to replay"></select>
+  <button class="go" id="go" disabled>Run live</button>
+  <button id="saved" hidden>Show last run</button>
 </header>
 <p id="status" role="status">Connecting…</p>
 
 <section class="lane off" id="off">
-  <div class="head"><h2 data-h>Without SpecProxy</h2>
+  <div class="head"><h2>Without SpecProxy</h2>
     <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
     <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
-  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div><span></span><div class="axis"></div></div>
 </section>
 <section class="lane on spec" id="on">
-  <div class="head"><h2 data-h>With SpecProxy</h2>
+  <div class="head"><h2>With SpecProxy</h2>
     <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
     <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
-  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+  <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div><span></span><div class="axis"></div></div>
 </section>
 <div class="legend">
+  <span><i style="background:#3D4F73"></i>thinking before the first call</span>
   <span><i style="background:var(--ink)"></i>model thinking</span>
   <span><i style="background:var(--amber)"></i>agent waiting on a tool</span>
   <span><i style="border:2px dashed var(--rust)"></i>running early</span>
   <span><i style="border:2px solid var(--rust);background:#FBEBD9"></i>early result used</span>
 </div>
 <section id="result" aria-live="polite"></section>
-<section id="sie" aria-live="polite"><h2>What SIE worked out</h2><p id="siemodel"></p><div id="whys"></div></section>
-
 <div class="below">
   <section class="panel"><h2>What SpecProxy is doing</h2><ol id="feed"></ol></section>
+  <section class="panel" id="sie" aria-live="polite"><h2>What SIE worked out</h2><p id="siemodel"></p><div id="whys"></div></section>
   <section class="panel"><h2>Safety gate</h2>
     <p id="gate"></p>
     <button id="write">Make it guess a write</button>
@@ -123,6 +130,8 @@ details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
     <details><summary>Every tool and its verdict</summary><div id="tools"></div></details>
   </section>
 </div>
+<section class="panel" id="answers" hidden><h2>What Claude reads in each lane</h2>
+  <p>The tool results that came back, side by side. Same input to the model, sooner.</p><div id="pairs"></div></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -131,7 +140,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const sec = v => v.toFixed(1) + " s", sec2 = v => v.toFixed(2) + " s";
 let S = null, info = null, clock0 = 0, playingSaved = false;
 
-const fresh = hidden => ({ live: true, hidden, on: lane(), off: lane(), whys: new Set() });
+const fresh = hidden => ({ live: true, hidden, on: lane(), off: lane(), whys: new Set(), bySie: new Set() });
 const lane = () => ({ calls: [], end: null, early: new Map(), hits: 0, launched: 0 });
 const now = () => (performance.now() - clock0) / 1000;
 
@@ -154,49 +163,57 @@ function freeRow(L, t) {
 }
 // The embedding lookups behind a guess on a tool no training session used.
 function explain(e) {
-  const key = e.last + ">" + e.tool; if (S.whys.has(key)) return; S.whys.add(key);
+  const key = e.last + ">" + e.tool; if (S.whys.has(key)) return; S.whys.add(key); S.bySie.add(e.tool);
   const box = el("div", "why"), code = t => el("code", "", t);
   const row = (label, ...parts) => { const d = el("div"); d.append(...parts); box.append(el("span", "", label), d); };
   row("Never seen", code(e.last));
-  row("Most similar tool it knows", code(e.analog), " ", el("b", "", "similarity " + e.analog_similarity.toFixed(2)));
-  row("What agents do after that one", code(e.analog), " → ", code(e.learnt));
-  row("So here", code(e.last), " → ", code(e.tool), " ", el("b", "", "similarity " + e.tool_similarity.toFixed(2)));
+  row("Closest it knows", code(e.analog), " ", el("b", "", "similarity " + e.analog_similarity.toFixed(2)));
+  row("Agents then use", code(e.learnt));
+  row("So it guesses", code(e.tool), " ", el("b", "", "similarity " + e.tool_similarity.toFixed(2)));
   for (const [a, b] of Object.entries(e.renamed || {})) row("Argument", code(a), " becomes ", code(b));
   $("whys").append(box);
+}
+// One tool result from both lanes, to open and read.
+function compare(e) {
+  const d = el("details"), s = el("summary"), pair = el("div", "pair");
+  s.append(el("code", "", name(e.tool, e.args)), el("b", e.same ? "" : "no", e.same ? "identical" : "different"),
+    document.createTextNode(" · " + e.size.toLocaleString("en") + " characters"));
+  for (const [who, text] of [["Without SpecProxy", e.off], ["With SpecProxy", e.on]]) {
+    const side = el("div"); side.append(el("span", "", who), el("pre", "", text + (e.size > text.length ? " …" : ""))); pair.append(side);
+  }
+  d.append(s, pair); d.open = !$("pairs").children.length; $("pairs").append(d); $("answers").hidden = false;
 }
 function handle(e) {
   if (e.kind === "run_start") {
     S = fresh(e.hidden); clock0 = performance.now() - e.t * 1000; $("feed").replaceChildren(); $("result").className = "";
-    const head = (k, text) => { $(k).querySelector("[data-h]").textContent = text; };
-    head("off", e.hidden ? "SpecProxy without SIE embeddings" : "Without SpecProxy");
-    head("on", e.hidden ? "SpecProxy with SIE embeddings" : "With SpecProxy");
-    $("off").classList.remove("spec");
-    $("sie").className = e.hidden ? "show" : ""; $("whys").replaceChildren();
-    if (e.embedding) $("siemodel").textContent = "At startup " + e.embedding.model + " on SIE embedded " + e.embedding.tools
-      + " tools and their arguments (" + e.embedding.texts + " texts) in " + sec(e.embedding.seconds) + ". Guessing now only compares those vectors.";
+    $("whys").replaceChildren(); $("pairs").replaceChildren(); $("answers").hidden = true;
+    $("siemodel").textContent = e.embedding ? e.embedding.model + " on SIE embedded " + e.embedding.tools + " tools and their arguments at startup ("
+      + sec(e.embedding.seconds) + "). Guessing only compares those vectors."
+      : "It knows these tools from past sessions, so it guesses from those. SIE only checks that a tool is safe to run early.";
     $("status").textContent = (playingSaved ? "Recorded run, not live. " : "Live against the real tool servers. ") + e.title + ". "
-      + (e.hidden ? "Every session that used " + (/^[aeiou]/.test(e.hidden) ? "an " : "a ") + e.hidden + " tool was left out of training: "
-        + e.trained_on + " others remain. Same calls and same pauses in both lanes."
+      + (e.hidden ? "SpecProxy has never seen " + (/^[aeiou]/.test(e.hidden) ? "an " : "a ") + e.hidden + " tool used: those sessions were left out, "
+        + e.trained_on + " others remain."
         : "Trained on " + e.trained_on + " other sessions, never on this one.");
     setBusy(true); requestAnimationFrame(draw); return;
   }
   if (e.kind === "run_error" && !S) { setBusy(false); $("status").textContent = "The run failed: " + e.error; return; }
   if (!S) return;
-  const L = S[e.lane || "on"], who = S.hidden && e.lane === "off" ? "Without SIE, " : "", quiet = e.lane === "off";
+  const L = S[e.lane || "on"], quiet = e.lane === "off";
   if (e.kind === "call_start") L.calls[e.n] = { start: e.t, tool: e.tool, args: e.args };
   if (e.kind === "call_end") Object.assign(L.calls[e.n], { end: e.t, waited: e.waited });
   if (e.kind === "lane_end") L.end = e.t;
   if (e.kind === "sie_analogy") explain(e);
+  if (e.kind === "compared") compare(e);
   if (e.kind === "spec_launch") {
-    L.launched++; $(e.lane || "on").classList.add("spec"); L.early.set(e.args_hash, { start: e.t, row: freeRow(L, e.t), label: name(e.tool, e.args), args: e.args, tool: e.tool });
-    say(e.t, who + (who ? "runs early:" : "Runs early:"), name(e.tool, e.args), "early-t");
+    L.launched++; L.early.set(e.args_hash, { start: e.t, row: freeRow(L, e.t), label: name(e.tool, e.args), args: e.args, tool: e.tool });
+    say(e.t, "Runs early:", name(e.tool, e.args), "early-t");
   }
   if (e.kind === "spec_done") { const x = L.early.get(e.args_hash); if (x) x.end = e.t; }
   if (e.kind === "spec_hit") {
     L.hits++;
     const c = L.calls.findLast(c => c && c.tool === e.tool && c.end == null && !c.hit);
     if (c) { c.hit = true; const x = [...L.early.values()].find(x => !x.used && x.tool === c.tool && same(x.args, c.args)); if (x) x.used = true; }
-    say(e.t, who + (who ? "already there:" : "Already there:"), (c ? name(c.tool, c.args) : e.tool) + ", saved " + sec2(e.saved), "good");
+    say(e.t, "Already there:", (c ? name(c.tool, c.args) : e.tool) + ", saved " + sec2(e.saved), "good");
   }
   if (e.kind === "spec_miss" && !quiet) say(e.t, "Not guessed:", e.tool + ", forwarded as normal");
   if (e.kind === "spec_discard" && !quiet) say(e.t, "Thrown away:", "an early " + e.tool + " nobody asked for");
@@ -225,18 +242,23 @@ function draw() {
     const model = [], tool = [];
     const bar = (cls, a, b, text) => { const s = el("div", "seg " + cls, text); s.style.left = pos(a);
       if (cls !== "hit") s.style.width = pos(Math.max(0, b - a)); s.title = text || ""; return s; };
+    // The agent thinks before its first call too; nothing can run early yet, there's no result to guess from.
+    const think = (a, b) => model.push(bar(a ? "think" : "think first", a, b, b - a < span / 20 ? "" : (a ? "think " : "first think ") + sec(b - a)));
     let cur = 0;
     for (const c of L.calls.filter(Boolean).sort((a, b) => a.start - b.start)) {
       const end = c.end ?? T;
-      if (c.start - cur > 0.05) model.push(bar("think", cur, c.start, "think"));
+      if (c.start - cur > 0.05) think(cur, c.start);
       if (c.hit) model.push(bar("hit", c.start, end)); else tool.push(bar("busy", c.start, end, name(c.tool, c.args)));
       cur = Math.max(cur, end);
     }
-    if (L.end == null && T - cur > 0.05) model.push(bar("think", cur, T, "think"));
+    if (L.end == null && T - cur > 0.05) think(cur, T);
     for (const x of L.early.values()) {
-      const s = bar("early " + (x.used ? "used" : !S.live ? "waste" : ""), x.start, x.end ?? T, x.label);
+      const s = bar("early " + (x.used ? "used" : !S.live ? "waste" : ""), x.start, x.end ?? T, (S.bySie.has(x.tool) ? "SIE: " : "") + x.label);
       s.style.top = x.row * 28 + "px"; tool.push(s);
     }
+    const step = span > 24 ? 5 : span > 12 ? 2 : 1, ticks = [];
+    for (let s = 0; s < span; s += step) { const i = el("i", "", s + " s"); i.style.left = pos(s); ticks.push(i); }
+    box.querySelector(".axis").replaceChildren(...ticks);
     box.querySelector(".model").replaceChildren(...model); box.querySelector(".tool").replaceChildren(...tool);
   }
   if (S.live) requestAnimationFrame(draw);
@@ -245,30 +267,27 @@ function finish(e) {
   draw();
   const offW = blocked(S.off, S.off.end), onW = blocked(S.on, S.on.end), r = $("result");
   const cell = (n, text) => { const d = el("div"); d.append(el("span", "num", n), document.createTextNode(text)); return d; };
-  r.replaceChildren(cell(sec(offW) + " → " + sec(onW), "waiting on tools"),
-    cell(sec(S.off.end) + " → " + sec(S.on.end), "until the last result"),
-    S.hidden ? cell(S.off.hits + " of " + S.off.launched + " → " + S.on.hits + " of " + S.on.launched, "early calls used")
-      : cell(S.on.hits + " of " + S.on.launched, "early calls used"),
+  const less = offW > 0 ? Math.round(100 * (1 - onW / offW)) : 0;
+  r.replaceChildren(cell(less > 0 ? less + "% less" : "No gain", "waiting on tools"), cell(sec(offW) + " → " + sec(onW), "time spent waiting"),
+    cell(sec(S.off.end) + " → " + sec(S.on.end), "start to last result"),
+    cell(S.on.hits + " of " + S.on.launched, "early calls used"),
     cell(e.same + " of " + e.compared, "results identical in both lanes"));
-  r.className = "show"; $(S.hidden ? "usaved" : "saved").hidden = false;
+  r.className = "show"; $("saved").hidden = false;
 }
-function setBusy(b) { for (const id of ["go", "write", "saved", "pick", "ugo", "usaved", "upick"]) $(id).disabled = b; }
+function setBusy(b) { for (const id of ["go", "write", "saved", "pick"]) $(id).disabled = b; }
 
-// Both kinds of run: "" plays the first picker, "&unseen=1" the second.
-async function play(picker, kind) {
+async function play() {
   playingSaved = false; setBusy(true); $("status").textContent = "Starting…";
-  const r = await fetch("/api/run?session=" + encodeURIComponent($(picker).value) + kind, { method: "POST" });
+  const r = await fetch("/api/run?session=" + $("pick").value, { method: "POST" });
   if (!r.ok) { setBusy(false); $("status").textContent = (await r.json()).error; }
 }
-async function playSaved(kind) {
-  const r = await fetch("/api/saved" + kind); if (!r.ok) return;
+async function playSaved() {
+  const r = await fetch("/api/saved"); if (!r.ok) return;
   playingSaved = true;
   for (const e of await r.json()) setTimeout(() => handle(e), e.t * 1000);
 }
-$("go").onclick = () => play("pick", "");
-$("ugo").onclick = () => play("upick", "&unseen=1");
-$("saved").onclick = () => playSaved("");
-$("usaved").onclick = () => playSaved("?unseen=1");
+$("go").onclick = play;
+$("saved").onclick = playSaved;
 $("write").onclick = async () => {
   const v = $("verdict"), r = await (await fetch("/api/guess-write", { method: "POST" })).json();
   v.replaceChildren();
@@ -276,26 +295,26 @@ $("write").onclick = async () => {
   v.append(el("strong", "", r.launched ? "Ran early. That is a bug." : "Blocked. Nothing was sent."), el("br"),
     "The predictor guessed ", el("code", "", r.tool), ". Reason: " + r.reason + ".");
 };
-// A picker's sessions, grouped.
-function fill(picker, sessions, groupOf, label) {
-  $(picker).replaceChildren(...[...new Set(sessions.map(groupOf))].map(g => {
+// Picker groups. An option's value is the query the run needs.
+function groups(sessions, groupOf, label, kind) {
+  return [...new Set(sessions.map(groupOf))].map(g => {
     const group = el("optgroup"); group.label = label(g);
-    group.append(...sessions.filter(s => groupOf(s) === g).map(s => { const o = el("option", "", s.title); o.value = s.id; return o; }));
-    return group; }));
+    group.append(...sessions.filter(s => groupOf(s) === g).map(s => {
+      const o = el("option", "", s.title); o.value = encodeURIComponent(s.id) + kind; return o; }));
+    return group; });
 }
 async function boot() {
   info = await (await fetch("/api/info")).json();
-  fill("pick", info.sessions, s => s.server, server => server + " server");
-  const want = new URLSearchParams(location.search).get("session"); $("pick").value = want || (info.sessions.some(s => s.id === "session-09") ? "session-09" : info.sessions[0].id);
+  $("pick").replaceChildren(
+    ...groups(info.unseen, s => s.family, f => "New tools, SIE guesses: no " + f + " history", "&unseen=1"),
+    ...groups(info.sessions, s => s.server, server => "Known tools: " + server + " server", ""));
+  const options = [...$("pick").options].map(o => o.value), want = new URLSearchParams(location.search).get("session");
+  $("pick").value = [want, "session-09&unseen=1", "session-09"].find(v => options.includes(v)) ?? options[0];
+  $("siemodel").textContent = "Pick a session under “New tools” to see SIE guess for tools SpecProxy has no history on.";
   const ok = info.tools.filter(t => t.ok).length;
   $("gate").textContent = ok + " of " + info.tools.length + " tools may run early. The rest always wait for the agent.";
   $("tools").replaceChildren(...info.tools.map(t => { const d = el("div"); d.append(el("code", "", t.name), el("span", "", t.ok ? "may run early" : t.reason)); return d; }));
   $("saved").hidden = !info.saved_run; $("go").disabled = false;
-  if (info.unseen.length) {
-    fill("upick", info.unseen, s => s.family, f => "No " + f + " tools in training");
-    if (info.unseen.some(s => s.id === "session-09")) $("upick").value = "session-09";
-    $("usaved").hidden = !info.saved_unseen; $("unseen").hidden = false;
-  }
   $("status").textContent = "Connected to " + info.upstreams.join(" and ") + ". Pick a recorded agent session and run it.";
   new EventSource("/api/events").onmessage = m => handle(JSON.parse(m.data));
 }

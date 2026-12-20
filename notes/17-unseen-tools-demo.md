@@ -1,5 +1,7 @@
 # 17 - The demo that shows SIE working
 
+*Since note 19 this is no longer a separate run with its own controls; the left lane is now plain pass-through.*
+
 ## Why
 The embeddings of note 14 gave the best SIE result in the project, and the demo never used them: training covers
 every tool the demo plays, and the analogy is only tried on tools with no learnt rules. The page didn't mention SIE at

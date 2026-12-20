@@ -113,7 +113,7 @@ Reproduce with `uv run specproxy eval-classifier -c specproxy.yaml`.
 
 | | |
 |---|---|
-| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · held-out test sessions · calibrated scores · learning from use · SIE reranker, GLiNER argument extraction and read-only classifier · 89 tests; the end-to-end ones run a small MCP server as a real subprocess |
+| **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · held-out test sessions · calibrated scores · learning from use · SIE reranker, GLiNER argument extraction and read-only classifier · 107 tests; the end-to-end ones run a small MCP server as a real subprocess |
 | **Next** | Web pages the agent already knows the address of · more kinds of tasks and tool servers |
 
 ## Quick start
@@ -178,12 +178,13 @@ the same time: one passing calls straight through, one running early calls. The 
 real servers. The predictor has never seen the session it is playing. A button makes the predictor guess a write,
 to show the gate refusing it.
 
-**Tools it has never seen** shows what the SIE embeddings add. Every session that used a tool family (say, issues) is
-hidden from training, then one of those sessions is replayed with SpecProxy on in both lanes: without embeddings on
-the left, with them on the right. The page also shows the lookups behind each guess: `list_issues` is most like
-`list_pull_requests` (0.87), agents follow that with `pull_request_read`, so here the next call is `issue_read` (0.95).
-Live over all 15 such list-then-open sessions: 0 early calls without embeddings; with them 18 of 44 were used, and
-waiting fell from 31 s to 23 s. Seven of the 15 got no hit ([notes/17](notes/17-unseen-tools-demo.md)).
+The picker has two kinds of session. Under **Known tools**, SpecProxy learnt from other recordings that use the same
+tools. Under **New tools, SIE guesses**, every recording that used the session's tool family (say, issues) is left out,
+as if that server were new, and the guesses come from SIE embeddings; the page shows the tool comparisons behind them.
+Measured separately, SpecProxy with and without embeddings over 15 such sessions: without them no early calls at all,
+with them 18 of 44 were used and waiting fell from 31 s to 23 s. Seven of the 15 got no hit
+([notes/17](notes/17-unseen-tools-demo.md)). Both lanes start with the agent's recorded opening think, and at the end
+the page shows each tool result from both lanes side by side.
 
 **More than GitHub:** `uv run specproxy demo -c examples/specproxy.multi.yaml` adds a local files server and a library
 docs server, with recorded sessions for both. With 73 sessions and three new rules, 107 of 223 next GitHub calls are

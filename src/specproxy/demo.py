@@ -4,9 +4,8 @@ The left lane goes through a plain pass-through proxy, the right one through Spe
 the same calls with the agent's own recorded think gaps, so the only difference is speculation. The predictor is
 trained on every recorded session *except* the one being shown. Results of both lanes are compared at the end.
 
-A second kind of run, "unseen tools", shows what the SIE embeddings add. Every session using a tool family (say,
-issues) is hidden from training, and both lanes run SpecProxy `on`: the left one without embeddings, the right one
-with them. Everything else is the same in both lanes.
+A run can also hide the session's tool family (say, issues) from training, as if those tools were new. History then
+has nothing to say about them, and the right lane's guesses come from SIE embeddings.
 """
 from __future__ import annotations
 
@@ -36,11 +35,12 @@ SHOWN = {"prediction", "spec_launch", "spec_done", "spec_hit", "spec_miss", "spe
          "sie_analogy"}
 WRITE_GUESSES = ("issue_write", "create_issue", "merge_pull_request", "delete_file", "add_issue_comment")
 
-# Tool families the "unseen tools" run can hide from training: label -> its tools.
+# Tool families a run can hide from training: label -> its tools.
 FAMILIES = {"issue": {"list_issues", "issue_read", "search_issues"},
             "commit": {"list_commits", "get_commit"},
             "pull request": {"list_pull_requests", "pull_request_read", "search_pull_requests"}}
-EMBED_WAIT_S = 60  # how long an unseen run waits for SIE, if the tool list isn't embedded yet
+PREVIEW = 700  # characters of each result the page shows side by side
+EMBED_WAIT_S = 60  # how long a run with hidden tools waits for SIE, if the tool list isn't embedded yet
 
 
 class TapLedger(Ledger):
@@ -98,20 +98,26 @@ def title(session: list[RecordedCall]) -> str:
     return f"{what} {where} ({len(session)} calls)"
 
 
+def _text(result) -> str:
+    """The text of a tool result, as the model reads it."""
+    return "\n".join(b.text for b in result.content if getattr(b, "text", None))
+
+
 def family(session: list[RecordedCall]) -> str | None:
-    """The tool family a session starts with, if it's one the unseen run can hide."""
+    """The tool family a session starts with, if it's one a run can hide."""
     return next((f for f, tools in FAMILIES.items() if session[0].tool in tools), None)
 
 
 def schedule(session: list[RecordedCall]) -> list[tuple[int | None, float]]:
-    """For each call: which earlier response it followed, and how long after it the agent asked."""
+    """For each call: which earlier response it followed, and how long after it the agent asked.
+    Calls that followed none also wait out the agent's opening think, before its first call."""
     starts = [c.start or 0.0 for c in session]
     ends = [s + (c.duration or 0.0) for s, c in zip(starts, session)]
     out: list[tuple[int | None, float]] = []
     for n, start in enumerate(starts):
         before = [m for m in range(n) if ends[m] <= start]
         after = max(before, key=lambda m: ends[m]) if before else None
-        out.append((after, start - (ends[after] if after is not None else starts[0])))
+        out.append((after, start - ends[after] if after is not None else start - starts[0] + session[0].opening))
     return out
 
 
@@ -147,7 +153,7 @@ class Demo:
                 cfg.predictor.learn_from_use = False  # past demo runs hold the very session being played
                 cfg.predictor.learn_live = False
                 if lane == "off":
-                    cfg.predictor.sie_transfer = False  # it also plays "without embeddings" in an unseen run
+                    cfg.predictor.sie_transfer = False
                 ledger = TapLedger(self.out_dir / f"{stamp}-{lane}.jsonl", cfg.secret_values(),
                                    lambda e, f, lane=lane: self.emit(e, lane=lane, **f))
                 proxy = Proxy(cfg, ledger)
@@ -172,11 +178,12 @@ class Demo:
                 "upstreams": list(on.upstreams),
                 "unseen": [{"id": sid, "title": title(s), "family": f} for sid, s in usable.items()
                            if (f := family(s))] if on.cfg.predictor.sie_transfer else [],
-                "saved_run": self.saved_path().exists(), "saved_unseen": self.saved_path(unseen=True).exists()}
+                "saved_run": self.saved_path.exists()}
 
-    def saved_path(self, unseen: bool = False) -> Path:
-        """Where the last run of each kind is kept, to show again if the network misbehaves."""
-        return self.out_dir / ("last-unseen.json" if unseen else "last-run.json")
+    @property
+    def saved_path(self) -> Path:
+        """Where the last run is kept, to show again if the network misbehaves."""
+        return self.out_dir / "last-run.json"
 
     def _replayable(self, session: list[RecordedCall]) -> bool:
         """Only sessions made purely of read-only calls: the demo must not write."""
@@ -196,7 +203,7 @@ class Demo:
 
     async def run(self, sid: str, unseen: bool = False) -> None:
         """Replay one session through both lanes at the same time. ``unseen``: with its tool family hidden from
-        training, SpecProxy on in both lanes, and SIE embeddings only in the right one."""
+        training, so that SpecProxy has only the SIE embeddings to guess from."""
         session = self.sessions[sid]
         if not self._replayable(session):
             raise ValueError("session contains calls that may write")
@@ -210,25 +217,25 @@ class Demo:
                         if k != sid and not (hidden and any(c.tool in FAMILIES[hidden] for c in s))]
             if unseen:
                 await self._embedded(on)
-                off.cfg.mode = "on"
             await on.reset_session(training)
-            await off.reset_session(training if unseen else [])
-            if unseen:
-                on.predictor.entities = off.predictor.entities = None  # GLiNER off: embeddings the only difference
+            await off.reset_session([])
             self.run_events, self.t0 = [], time.monotonic()
             self.emit("run_start", title=title(session), trained_on=len(training), hidden=hidden,
                       embedding=on.transfer_info if unseen else None)
             off_res, on_res = await asyncio.gather(self._lane("off", session), self._lane("on", session))
-            # A call the server refused on both sides (GitHub's rate limit) has no result to compare.
-            same = [_comparable(a) == _comparable(b) for a, b in zip(off_res, on_res)
-                    if not (a.is_error and b.is_error)]
+            same = []
+            for call, a, b in zip(session, off_res, on_res):
+                if a.is_error and b.is_error:
+                    continue  # refused on both sides (GitHub's rate limit): no result to compare
+                same.append(_comparable(a) == _comparable(b))
+                self.emit("compared", tool=call.tool, args=call.args, same=same[-1], size=len(_text(b)),
+                          off=on.ledger.redact(_text(a)[:PREVIEW]), on=on.ledger.redact(_text(b)[:PREVIEW]))
             self.emit("run_end", same=sum(same), compared=len(same))
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            self.saved_path(unseen).write_text(json.dumps(self.run_events), encoding="utf-8")
+            self.saved_path.write_text(json.dumps(self.run_events), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             self.emit("run_error", error=f"{type(e).__name__}: {str(e)[:200]}")
         finally:
-            off.cfg.mode = "off"
             self.running = False
 
     @staticmethod
@@ -325,9 +332,8 @@ def build_app(demo: Demo) -> Starlette:
             return JSONResponse({"error": "wait for the run to finish"}, 409)
         return JSONResponse(await demo.guess_write())
 
-    async def saved(request: Request):
-        path = demo.saved_path(request.query_params.get("unseen") == "1")
-        return FileResponse(path) if path.exists() else JSONResponse([], 404)
+    async def saved(_: Request):
+        return FileResponse(demo.saved_path) if demo.saved_path.exists() else JSONResponse([], 404)
 
     async def stream(request: Request):
         q: asyncio.Queue = asyncio.Queue()

@@ -14,7 +14,7 @@ Upstream `Client(..., cache=None)` always: the SDK's own response cache would br
 ServerSession/connection objects are rebuilt per request in the SDK's modern era -> session id is per proxy run.
 YAML 1.1 parses unquoted `off`/`on` as bools; config.py coerces.
 
-`demo` replays a recorded session through two live proxies (off/on), page on :8765. Its "unseen tools" run hides a tool family from training and compares without/with SIE embeddings (both `on`). `examples/specproxy.multi.yaml` adds files + docs servers (needs repos in data/samples). `scripts/record_sessions.py` records data/sessions.
+`demo` replays a recorded session through two live proxies (off/on), page on :8765. One picker, always without vs with SpecProxy; sessions under "New tools" hide their tool family from training, so SIE embeddings make the guesses (`&unseen=1`). The opening think is played too (`RecordedCall.opening`). `examples/specproxy.multi.yaml` adds files + docs servers (needs repos in data/samples). `scripts/record_sessions.py` records data/sessions.
 Clients on protocol < 2026-07-28 reject non-object `structured_content` -> `proxy.result_for` (GitHub sends lists).
 Upstreams start one after another, `startup_timeout_s` each (Claude Code gives up at 30 s); a failed one is skipped.
 When quoting replay, use "agent waited" (overlapping calls counted once), not per-call "tool time hidden".

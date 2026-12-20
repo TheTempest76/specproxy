@@ -218,6 +218,19 @@ def test_demo_schedule_keeps_the_recorded_rhythm():
     assert plan == [(None, 0.0), (0, 2.0), (0, 2.5), (2, 0.5)]
 
 
+def test_the_opening_think_is_read_from_the_recording_and_played_before_the_first_call():
+    from specproxy.demo import schedule
+    from specproxy.replay import sessions_from_events
+    ask = lambda i, t: {"event": "request_received", "session": "s", "call_id": i, "t": t, "tool": "t", "args": {}}
+    end = lambda i, t: {"event": "upstream_end", "session": "s", "call_id": i, "t": t, "duration": 1.0}
+    events = [{"event": "session_start", "session": "s", "t": 10.0}, ask(1, 12.5), ask(2, 13.0), end(1, 13.5),
+              end(2, 14.0), ask(3, 16.0), end(3, 17.0)]
+    [session] = sessions_from_events(events)
+    assert schedule(session) == [(None, 2.5), (None, 3.0), (1, 2.0)]  # two opening calls, then one that followed
+    [without] = sessions_from_events(events[1:])  # a ledger with no session_start
+    assert schedule(without)[0] == (None, 0.0)
+
+
 async def test_demo_runs_both_lanes_and_never_replays_a_write(tmp_path):
     from specproxy.demo import Demo
     from specproxy.replay import RecordedCall
@@ -234,14 +247,17 @@ async def test_demo_runs_both_lanes_and_never_replays_a_write(tmp_path):
         await demo.run("a")
         end = demo.run_events[-1]
         assert (end["kind"], end["same"], end["compared"]) == ("run_end", 2, 2)
+        compared = [e for e in demo.run_events if e["kind"] == "compared"]
+        assert [(c["tool"], c["same"]) for c in compared] == [("list_items", True), ("get_item", True)]
+        assert compared[0]["off"] == compared[0]["on"] != ""
         blocked = await demo.guess_write()
     assert "error" in blocked  # the fake server has none of GitHub's write tools
     assert not any(c["tool"] == "delete_everything" for c in upstream_calls(tmp_path))
 
 
-async def test_unseen_demo_hides_the_family_and_only_the_right_lane_has_embeddings(tmp_path, monkeypatch):
-    """Items are hidden from training; learnt from "search -> search" only. With embeddings the right lane is
-    given the analogy machinery, the left one isn't; the left proxy goes back to pass-through afterwards."""
+async def test_demo_with_hidden_tools_guesses_from_embeddings_next_to_a_plain_lane(tmp_path, monkeypatch):
+    """Items are hidden from training; learnt from "search -> search" only. The right lane is
+    given the analogy machinery; the left one stays a plain pass-through."""
     from specproxy import demo as demo_mod
     from specproxy.replay import RecordedCall
     monkeypatch.setattr(demo_mod, "FAMILIES", {"item": {"list_items", "get_item"}})
@@ -262,7 +278,8 @@ async def test_unseen_demo_hides_the_family_and_only_the_right_lane_has_embeddin
         assert (start["hidden"], start["trained_on"], start["embedding"]["tools"]) == ("item", 1, 5)
         assert (end["kind"], end["same"]) == ("run_end", 2)
         assert on.predictor.transfer is not None and off.predictor.transfer is None
-        assert off.cfg.mode == "off" and demo.saved_path(unseen=True).exists() and not demo.saved_path().exists()
+        assert off.cfg.mode == "off" and demo.saved_path.exists()
+        assert not any(e["kind"] == "spec_launch" and e["lane"] == "off" for e in demo.run_events)
         with pytest.raises(ValueError):
             await demo.run("c", unseen=True)
 
