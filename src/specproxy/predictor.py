@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from .ledger import canonical_json
+from .links import LinkRanker, page_links
 from .sie_client import SIEClient
 from .transfer import ToolTransfer
 
@@ -97,17 +98,26 @@ def _json_token(value) -> str | None:
     return json.dumps(value)
 
 
-def find_sources(result: str, value) -> set[str]:
+def find_sources(result: str, value, page_url: str = "") -> set[str]:
     """Where in ``result`` an argument value came from: ``json:<key>`` for a JSON field holding it,
-    ``url`` for a URL found in plain text. Regex-based, so it also works on truncated JSON."""
+    ``link`` for a link on the page (relative ones resolved against ``page_url``), ``url`` for a URL found in
+    plain text, ``near:<two words>`` for a number the text spells out ("a start_index of 15000").
+    Regex-based, so it also works on truncated JSON."""
     out: set[str] = set()
     tokens = {t for t in (_json_token(value), _json_token(str(value)) if isinstance(value, int) else None,
                           _json_token(int(value)) if isinstance(value, str) and value.isdigit() else None) if t}
     for tok in tokens:
         for m in re.finditer(r'"([^"\\]{1,64})"\s*:\s*' + re.escape(tok) + r"(?=\s*[,}\]])", result):
             out.add("json:" + m.group(1))
-    if isinstance(value, str) and value.startswith(("http://", "https://")) and value in result:
-        out.add("url")
+    if isinstance(value, str) and value.startswith(("http://", "https://")):
+        if value in {u for _, u in page_links(page_url, result)}:
+            out.add("link")
+        elif value in result:
+            out.add("url")
+    if not out and isinstance(value, int) and not isinstance(value, bool) and value >= 10:
+        m = re.search(r"([A-Za-z_]+ [A-Za-z_]+) " + str(value) + r"\b", result)
+        if m:
+            out.add("near:" + m.group(1))
     return out
 
 
@@ -139,7 +149,9 @@ def prose_source(result: str, arg: str, value, seen: set[str]) -> str | None:
 def extract_values(result: str, source: str) -> list:
     """All values for ``source`` in ``result``, in document order, deduplicated."""
     if source == "url":
-        found = _URL_RE.findall(result)
+        found = [u.rstrip(".,:;!") for u in _URL_RE.findall(result)]  # "Contents of https://x.org/:"
+    elif source.startswith("near:"):
+        found = [int(n) for n in re.findall(re.escape(source[len("near:"):]) + r"\s+(\d+)\b", result)]
     else:
         key = re.escape(source[len("json:"):])
         found = []
@@ -180,9 +192,11 @@ class ResultAwarePredictor:
     """
 
     def __init__(self, order: int = 2, sie: SIEClient | None = None, per_tool: int = 5,
-                 entities: SIEClient | None = None, transfer: ToolTransfer | None = None) -> None:
+                 entities: SIEClient | None = None, transfer: ToolTransfer | None = None,
+                 links: LinkRanker | None = None) -> None:
         self.ngram = NGramPredictor(order)
         self.transfer = transfer  # tools never seen in training: guess by analogy (transfer.py)
+        self.links = links  # next web page: links ranked like the ones agents followed (links.py)
         self.sie = sie
         self.entities = entities
         self.per_tool = per_tool
@@ -217,6 +231,10 @@ class ResultAwarePredictor:
                             self._carried[where][0] += last == val
                             self._carried[where][1] += 1
                 seen.update(v for v in nxt.args.values() if isinstance(v, str))
+        if self.links and calibrate:
+            self.links.train([(page_links(a.args.get("url", ""), a.result or ""), b.args["url"])
+                              for calls in everything for a, b in zip(calls, calls[1:])
+                              if a.result and isinstance(b.args.get("url"), str)])
         if calibrate:
             self._calibrate(sessions)
 
@@ -227,7 +245,7 @@ class ResultAwarePredictor:
         used: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
         folds = min(FOLDS, len(sessions))
         for f in range(folds if folds >= 2 else 0):
-            sub = ResultAwarePredictor(self.ngram.order, per_tool=self.per_tool)
+            sub = ResultAwarePredictor(self.ngram.order, per_tool=self.per_tool, links=self.links)
             sub.train([s for i, s in enumerate(sessions) if i % folds != f], calibrate=False)
             for calls in (s for i, s in enumerate(sessions) if i % folds == f):
                 for i in range(len(calls) - 1):
@@ -249,7 +267,7 @@ class ResultAwarePredictor:
         for c in reversed(earlier):
             if not c.result:
                 continue
-            srcs = find_sources(c.result, val)
+            srcs = find_sources(c.result, val, c.args.get("url", "") if isinstance(c.args.get("url"), str) else "")
             if not srcs and (prose := prose_source(c.result, arg, val, seen)):
                 srcs = {prose}
             if srcs:
@@ -322,10 +340,22 @@ class ResultAwarePredictor:
             usable = [(src, n) for src, n in self._sources.get((prev, tool, name), Counter()).most_common()
                       if self.entities or not src[1].startswith("entity:")]
             if usable:  # without GLiNER, a prose source can't be read: fall back to the next-best source
-                sourced[name] = usable[0]
+                # A second source only if nearly as common: a page's links vs the page's own address (its next
+                # chunk) for fetch; GitHub's arguments have one clear source, and a second one only adds waste.
+                sourced[name] = [u for u in usable[:2] if u[1] * 2 >= usable[0][1]]
         if not sourced:
             return []
-        arg, ((src_tool, src), _) = max(sourced.items(), key=lambda kv: kv[1][1])
+        arg, sources = max(sourced.items(), key=lambda kv: kv[1][0][1])
+        out = []
+        for (src_tool, src), n_src in sources:
+            share = n_src / sum(n for _, n in sources)
+            out += [(a, w * share, (rank, src, pos))
+                    for a, w, (rank, pos) in self._fill_from(tool, history, prev, live, field, arg, src_tool, src)]
+        return out
+
+    def _fill_from(self, tool, history, prev, live, field, arg, src_tool, src) -> list[tuple[dict, float, tuple]]:
+        """``_fill`` for one source of the looked-up argument."""
+        seen_args = self._args_seen[(prev, tool)]
         origin = next((c for c in reversed(history) if c.tool == live(src_tool) and c.result), None)
         if origin is None:
             return []
@@ -347,7 +377,7 @@ class ResultAwarePredictor:
         example = next(a[arg] for a in seen_args if arg in a)
         used = {canonical_json(c.args) for c in history if c.tool == tool}
         out = []
-        values = self._values(origin.result or "", src)
+        values = self._values(origin.result or "", src, origin)
         if not values and field and field(arg):  # transferred: the new result names the value after the argument
             values = extract_values(origin.result or "", "json:" + field(arg))
         values = [_like(v, example) for v in values]
@@ -357,8 +387,12 @@ class ResultAwarePredictor:
             out += [(a, n / len(seen_args) * 0.8 ** j, (rank, min(pos, 9))) for j, (pos, a) in enumerate(fresh[:self.per_tool])]
         return out
 
-    def _values(self, result: str, src: str) -> list:
-        """Values for a learnt source: regex for JSON fields and URLs, GLiNER for prose entities."""
+    def _values(self, result: str, src: str, origin: Call | None = None) -> list:
+        """Values for a learnt source: regex for JSON fields and URLs, ranked links, GLiNER for prose entities."""
+        if src == "link":
+            url = origin.args.get("url") if origin else ""
+            links = page_links(url if isinstance(url, str) else "", result)
+            return [u for _, u in (self.links.rank(links) if self.links else links)]
         if not src.startswith("entity:"):
             return extract_values(result, src)
         label = src[len("entity:"):]

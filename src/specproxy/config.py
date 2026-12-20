@@ -30,6 +30,7 @@ class PredictorConfig(BaseModel):
     sie_rerank: bool = False        # reorder candidates with the SIE reranker (measure with replay first)
     sie_entities: bool = False      # pull arguments out of prose results with GLiNER on SIE
     sie_transfer: bool = True       # guess calls on tools never seen in training, by embedding analogy (SIE)
+    sie_links: bool = False         # rank a fetched page's links like those agents followed (SIE); pays at min_score ~0.2
     learn_from_use: bool = True     # also learn from this proxy's own past ledgers in ledger_dir
     max_own_ledgers: int = 200      # newest ones only, so startup stays quick
     learn_live: bool = False        # retrain on the session in progress (replay: no extra hits, more waste)
@@ -45,7 +46,8 @@ class SIEConfig(BaseModel):
     read_threshold: float = 0.8   # veto unless the classifier is at least this sure a tool only reads
     entity_model: str = "fastino/gliner2-base-v1"   # GLiNER: beat gliner_multi-v2.1 live, ~0.4s warm
     entity_threshold: float = 0.5   # drop spans GLiNER is less sure of
-    embed_model: str = "Qwen/Qwen3-Embedding-4B"   # tools and links; chosen by measurement (notes/14)
+    embed_model: str = "Qwen/Qwen3-Embedding-4B"   # tool analogies; chosen by measurement (notes/14)
+    link_model: str = "tencent/R3-embedding-0.6b"  # ranking links: best of four on followed links (notes/16)
 
 
 class RecordingConfig(BaseModel):

@@ -86,6 +86,7 @@ All models run on [Superlinked's inference engine (SIE)](https://superlinked.com
 | Is this tool read-only? | `DeBERTa-v3-large` zero-shot, veto only | Built, measured, **on** |
 | Arguments from prose pages | `gliner2-base` (GLiNER), 0.40 s warm | Built, opt-in: no extra hits on our sessions yet |
 | Tools never seen in training | `Qwen3-Embedding-4B`, once per tool list | Built, measured, **on**: 0 → 37 hits on unseen tool families |
+| Next web page: rank a page's links | `R3-embedding-0.6b`, 0.4-1 s per page | Built, measured, opt-in: followed link ranked 1st 58% vs 21%; 0 → 6 web hits at `min_score` 0.2 |
 
 GLiNER runs only where the predictor learnt, from recorded sessions, that an argument came from prose. It
 only learns from values that are new to the session, so `repo=uv` showing up on every page isn't mistaken for
@@ -113,7 +114,7 @@ Reproduce with `uv run specproxy eval-classifier -c specproxy.yaml`.
 | | |
 |---|---|
 | **Built and tested** | Pass-through proxy and redacted ledger · eligibility gate · speculative cache and invalidation · n-gram and result-aware predictors · shadow mode · **live speculation in `on` mode** · lossless re-run check · offline replay that follows the recorded clock · side-by-side live demo page · held-out test sessions · calibrated scores · learning from use · SIE reranker, GLiNER argument extraction and read-only classifier · 89 tests; the end-to-end ones run a small MCP server as a real subprocess |
-| **Next** | Predicting the next web page · more kinds of tasks and tool servers |
+| **Next** | Web pages the agent already knows the address of · more kinds of tasks and tool servers |
 
 ## Quick start
 

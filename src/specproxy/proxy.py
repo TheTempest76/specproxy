@@ -26,6 +26,7 @@ from .ledger import Ledger, args_hash, canonical_json, read_ledger
 from .predictor import Call, NGramPredictor, ResultAwarePredictor
 from .replay import sessions_from_events
 from .sie_client import make_sie_client
+from .links import LinkRanker
 from .transfer import ToolTransfer
 
 
@@ -142,12 +143,19 @@ class Proxy:
         self._call_seq = 0
         self.session_id = uuid.uuid4().hex[:8]
 
-    def _new_predictor(self) -> NGramPredictor | ResultAwarePredictor:
+    def _new_predictor(self, background: bool = False) -> NGramPredictor | ResultAwarePredictor:
+        """``background``: may take its time to train (ranked links embed every training link once)."""
         p = self.cfg.predictor
         if p.kind == "ngram":
             return NGramPredictor(p.order)
+        links = None
+        if background and p.sie_links:
+            m = self.cfg.sie.link_model
+            links = LinkRanker(lambda t: self.sie.embed(t, m, background=False),
+                               train_embed=lambda t: self.sie.embed(t, m))
         return ResultAwarePredictor(p.order, self.sie if p.sie_rerank else None,
-                                    entities=self.sie if p.sie_entities else None, transfer=self._transfer)
+                                    entities=self.sie if p.sie_entities else None, transfer=self._transfer,
+                                    links=links)
 
     async def reset_session(self, training: list[list[Call]]) -> None:
         """Start over as if a new agent had connected, with a predictor trained on ``training``. Keeps the
@@ -181,7 +189,7 @@ class Proxy:
             raise RuntimeError("no upstream MCP server could be started")
         await self.refresh_tools()
         self._train_predictor()
-        if self.cfg.mode != "off" and self.cfg.predictor.learn_from_use:
+        if self.cfg.mode != "off" and (self.cfg.predictor.learn_from_use or self.cfg.predictor.sie_links):
             self._spawn(self._learn_from_use())
         p = self.cfg.predictor
         if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
@@ -226,14 +234,15 @@ class Proxy:
         return out
 
     async def _learn_from_use(self) -> None:
-        """Retrain in the background on train_ledgers plus past use, then swap the predictor in. Fail open."""
+        """Retrain in the background on train_ledgers plus past use (and, with sie_links, with ranked links),
+        then swap the predictor in. Fail open."""
         gen = self._generation
         try:
-            own = await asyncio.to_thread(self._own_sessions)
-            if not own:
+            own = await asyncio.to_thread(self._own_sessions) if self.cfg.predictor.learn_from_use else []
+            if not own and not self.cfg.predictor.sie_links:
                 return
             training = self._training + own
-            pred = self._new_predictor()
+            pred = self._new_predictor(background=True)
             await asyncio.to_thread(pred.train, training)
             if gen == self._generation:
                 self.predictor, self._training = pred, training
@@ -245,7 +254,7 @@ class Proxy:
         """learn_live: retrain on the training sessions plus the session so far (structure only). Fail open."""
         gen = self._generation
         try:
-            pred = self._new_predictor()
+            pred = self._new_predictor(background=True)
             if isinstance(pred, ResultAwarePredictor):
                 await asyncio.to_thread(pred.train, self._training, True, history)
             else:

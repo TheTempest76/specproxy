@@ -35,8 +35,9 @@ class SIEClient(ABC):
         """Spans of ``text`` for each label, in document order, or None for "no opinion"."""
         return None
 
-    def embed(self, texts: list[str], model: str | None = None) -> list[list[float]] | None:
-        """Unit-length dense vectors for ``texts`` (same order), or None for "no opinion"."""
+    def embed(self, texts: list[str], model: str | None = None, background: bool = True) -> list[list[float]] | None:
+        """Unit-length dense vectors for ``texts`` (same order), or None for "no opinion". ``background``: may
+        wait for capacity (tool lists, training); else a request-path call with the short timeout."""
         return None
 
     def prime(self, tools: list[types.Tool]) -> None:
@@ -181,7 +182,7 @@ class SuperlinkedSIEClient(SIEClient):
             for i in range(0, len(todo), 64):
                 chunk = todo[i:i + 64]
                 t0 = time.monotonic()
-                res = sdk.encode(model, [{"id": str(j), "text": t} for j, t in enumerate(chunk)],
+                res = sdk.encode(model, [{"id": str(j), "text": t or "-"} for j, t in enumerate(chunk)],  # "" fails it all
                                  wait_for_capacity=background, provision_timeout_s=600 if background else self.cfg.timeout_s)
                 self._count("encode", len(chunk), time.monotonic() - t0)
                 for t, r in zip(chunk, res if isinstance(res, list) else [res]):
