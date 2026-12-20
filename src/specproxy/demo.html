@@ -217,7 +217,7 @@ function handle(e) {
   }
   if (e.kind === "spec_miss" && !quiet) say(e.t, "Not guessed:", e.tool + ", forwarded as normal");
   if (e.kind === "spec_discard" && !quiet) say(e.t, "Thrown away:", "an early " + e.tool + " nobody asked for");
-  if (e.kind === "spec_blocked" && !quiet) say(e.t, "Blocked:", e.tool + " (" + e.reason + ")");
+  if (e.kind === "spec_blocked" && !quiet && e.reason !== "unknown tool") say(e.t, "Blocked:", e.tool + " (" + e.reason + ")");
   if (e.kind === "run_error") { S.live = false; setBusy(false); $("status").textContent = "The run failed: " + e.error; }
   if (e.kind === "run_end") { S.live = false; setBusy(false); finish(e); }
 }
