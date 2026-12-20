@@ -178,11 +178,12 @@ the same time: one passing calls straight through, one running early calls. The 
 real servers. The predictor has never seen the session it is playing. A button makes the predictor guess a write,
 to show the gate refusing it.
 
-**Race two live agents** gives the same task, at the same moment, to two real headless Claude Code agents: one
-whose tools go straight through, one through SpecProxy. Both follow their own ledgers on the same page. In the
-first race (triage pallets/werkzeug) both made the same four calls, and the three issue reads that SpecProxy had
-started early came back in 0.00 s instead of about 0.9 s. Their thinking differs from run to run, so compare the
-waiting, not the total ([notes/15](notes/15-live-race.md)).
+**Tools it has never seen** shows what the SIE embeddings add. Every session that used a tool family (say, issues) is
+hidden from training, then one of those sessions is replayed with SpecProxy on in both lanes: without embeddings on
+the left, with them on the right. The page also shows the lookups behind each guess: `list_issues` is most like
+`list_pull_requests` (0.87), agents follow that with `pull_request_read`, so here the next call is `issue_read` (0.95).
+Live over all 15 such list-then-open sessions: 0 early calls without embeddings; with them 18 of 44 were used, and
+waiting fell from 31 s to 23 s. Seven of the 15 got no hit ([notes/17](notes/17-unseen-tools-demo.md)).
 
 ## Results
 

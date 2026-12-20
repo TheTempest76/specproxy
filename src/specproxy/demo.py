@@ -3,6 +3,10 @@
 The left lane goes through a plain pass-through proxy, the right one through SpecProxy in `on` mode. Both make
 the same calls with the agent's own recorded think gaps, so the only difference is speculation. The predictor is
 trained on every recorded session *except* the one being shown. Results of both lanes are compared at the end.
+
+A second kind of run, "unseen tools", shows what the SIE embeddings add. Every session using a tool family (say,
+issues) is hidden from training, and both lanes run SpecProxy `on`: the left one without embeddings, the right one
+with them. Everything else is the same in both lanes.
 """
 from __future__ import annotations
 
@@ -22,13 +26,19 @@ from .config import Config
 from .ledger import Ledger, read_ledger
 from .predictor import Call, Candidate
 from .proxy import Proxy, _comparable
-from .race import TASKS as RACE_TASKS, Race
 from .replay import RecordedCall, sessions_from_events
 
 PAGE = Path(__file__).with_name("demo.html")
 # Ledger events the page shows; everything else stays in the ledger file.
-SHOWN = {"prediction", "spec_launch", "spec_done", "spec_hit", "spec_miss", "spec_discard", "spec_blocked"}
+SHOWN = {"prediction", "spec_launch", "spec_done", "spec_hit", "spec_miss", "spec_discard", "spec_blocked",
+         "sie_analogy"}
 WRITE_GUESSES = ("issue_write", "create_issue", "merge_pull_request", "delete_file", "add_issue_comment")
+
+# Tool families the "unseen tools" run can hide from training: label -> its tools.
+FAMILIES = {"issue": {"list_issues", "issue_read", "search_issues"},
+            "commit": {"list_commits", "get_commit"},
+            "pull request": {"list_pull_requests", "pull_request_read", "search_pull_requests"}}
+EMBED_WAIT_S = 60  # how long an unseen run waits for SIE, if the tool list isn't embedded yet
 
 
 class TapLedger(Ledger):
@@ -65,6 +75,11 @@ def title(session: list[RecordedCall]) -> str:
     return f"{what} {where} ({len(session)} calls)"
 
 
+def family(session: list[RecordedCall]) -> str | None:
+    """The tool family a session starts with, if it's one the unseen run can hide."""
+    return next((f for f, tools in FAMILIES.items() if session[0].tool in tools), None)
+
+
 def schedule(session: list[RecordedCall]) -> list[tuple[int | None, float]]:
     """For each call: which earlier response it followed, and how long after it the agent asked."""
     starts = [c.start or 0.0 for c in session]
@@ -80,10 +95,8 @@ def schedule(session: list[RecordedCall]) -> list[tuple[int | None, float]]:
 class Demo:
     """Two live proxies and the state of the current run."""
 
-    def __init__(self, cfg: Config, sessions: dict[str, list[RecordedCall]], out_dir: Path,
-                 raw_config: Path | None = None, train: list[str] | None = None) -> None:
+    def __init__(self, cfg: Config, sessions: dict[str, list[RecordedCall]], out_dir: Path) -> None:
         self.cfg, self.sessions, self.out_dir = cfg, sessions, out_dir
-        self.raw_config, self.train = raw_config, train or []  # for the race: the config file, as written
         self.proxies: dict[str, Proxy] = {}
         self.clients: dict[str, Client] = {}
         self.listeners: set[asyncio.Queue] = set()
@@ -110,8 +123,10 @@ class Demo:
                 cfg.predictor.train_ledgers = []
                 cfg.predictor.learn_from_use = False  # past demo runs hold the very session being played
                 cfg.predictor.learn_live = False
+                if lane == "off":
+                    cfg.predictor.sie_transfer = False  # it also plays "without embeddings" in an unseen run
                 ledger = TapLedger(self.out_dir / f"{stamp}-{lane}.jsonl", cfg.secret_values(),
-                                   (lambda e, f: self.emit(e, **f)) if lane == "on" else (lambda e, f: None))
+                                   lambda e, f, lane=lane: self.emit(e, lane=lane, **f))
                 proxy = Proxy(cfg, ledger)
                 stack.append(proxy.close)
                 await proxy.start()
@@ -130,47 +145,65 @@ class Demo:
             tools.append({"name": name, "ok": v.ok, "reason": v.reason})
         usable = {sid: s for sid, s in self.sessions.items() if self._replayable(s)}
         return {"sessions": [{"id": sid, "title": title(s)} for sid, s in usable.items()], "tools": tools,
-                "upstreams": list(on.upstreams), "saved_run": (self.out_dir / "last-run.json").exists(),
-                "race_tasks": [{"id": k, "task": v} for k, v in RACE_TASKS.items()] if self.raw_config else []}
+                "upstreams": list(on.upstreams),
+                "unseen": [{"id": sid, "title": title(s), "family": f} for sid, s in usable.items()
+                           if (f := family(s))] if on.cfg.predictor.sie_transfer else [],
+                "saved_run": self.saved_path().exists(), "saved_unseen": self.saved_path(unseen=True).exists()}
+
+    def saved_path(self, unseen: bool = False) -> Path:
+        """Where the last run of each kind is kept, to show again if the network misbehaves."""
+        return self.out_dir / ("last-unseen.json" if unseen else "last-run.json")
 
     def _replayable(self, session: list[RecordedCall]) -> bool:
         """Only sessions made purely of calls the gate considers read-only: the demo must not write."""
         on = self.proxies["on"]
         return all(c.tool in on.routes and on._verdict(c.tool, c.args).ok for c in session)
 
-    async def run(self, sid: str) -> None:
-        """Replay one session through both lanes at the same time."""
+    async def run(self, sid: str, unseen: bool = False) -> None:
+        """Replay one session through both lanes at the same time. ``unseen``: with its tool family hidden from
+        training, SpecProxy on in both lanes, and SIE embeddings only in the right one."""
         session = self.sessions[sid]
         if not self._replayable(session):
             raise ValueError("session contains calls that may write")
-        on = self.proxies["on"]
-        await on.reset_session([[c.call for c in s] for k, s in self.sessions.items() if k != sid])
-        await self.proxies["off"].reset_session([])
+        hidden = family(session) if unseen else None
+        if unseen and hidden is None:
+            raise ValueError("session doesn't start with a tool family that can be hidden")
+        off, on = self.proxies["off"], self.proxies["on"]
         self.run_events, self.t0, self.running = [], time.monotonic(), True
         try:
-            self.emit("run_start", title=title(session), trained_on=len(self.sessions) - 1)
+            training = [[c.call for c in s] for k, s in self.sessions.items()
+                        if k != sid and not (hidden and any(c.tool in FAMILIES[hidden] for c in s))]
+            if unseen:
+                await self._embedded(on)
+                off.cfg.mode = "on"
+            await on.reset_session(training)
+            await off.reset_session(training if unseen else [])
+            if unseen:
+                on.predictor.entities = off.predictor.entities = None  # GLiNER off: embeddings the only difference
+            self.run_events, self.t0 = [], time.monotonic()
+            self.emit("run_start", title=title(session), trained_on=len(training), hidden=hidden,
+                      embedding=on.transfer_info if unseen else None)
             off_res, on_res = await asyncio.gather(self._lane("off", session), self._lane("on", session))
             # A call the server refused on both sides (GitHub's rate limit) has no result to compare.
             same = [_comparable(a) == _comparable(b) for a, b in zip(off_res, on_res)
                     if not (a.is_error and b.is_error)]
             self.emit("run_end", same=sum(same), compared=len(same))
             self.out_dir.mkdir(parents=True, exist_ok=True)
-            (self.out_dir / "last-run.json").write_text(json.dumps(self.run_events), encoding="utf-8")
+            self.saved_path(unseen).write_text(json.dumps(self.run_events), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             self.emit("run_error", error=f"{type(e).__name__}: {str(e)[:200]}")
         finally:
+            off.cfg.mode = "off"
             self.running = False
 
-    async def race(self, task_id: str) -> None:
-        """Two real Claude Code agents, same task, same moment: one through SpecProxy off, one on."""
-        self.run_events, self.t0, self.running = [], time.monotonic(), True
-        try:
-            await Race(self.raw_config, self.train, self.out_dir, self.emit).run(RACE_TASKS[task_id])
-            (self.out_dir / "last-run.json").write_text(json.dumps(self.run_events), encoding="utf-8")
-        except Exception as e:  # noqa: BLE001
-            self.emit("run_error", error=f"{type(e).__name__}: {str(e)[:200]}")
-        finally:
-            self.running = False
+    @staticmethod
+    async def _embedded(proxy: Proxy) -> None:
+        """Make sure SIE has embedded the tool list (normally done at start, unless it was slow or cut short)."""
+        if proxy._transfer is None:
+            async with asyncio.timeout(EMBED_WAIT_S):
+                await proxy._prepare_transfer([r.tool for r in proxy.routes.values()])
+        if proxy._transfer is None:
+            raise RuntimeError("SIE returned no embeddings; check SIE_API_KEY and the connection")
 
     async def _lane(self, lane: str, session: list[RecordedCall]) -> list:
         finished = [asyncio.Event() for _ in session]
@@ -246,16 +279,10 @@ def build_app(demo: Demo) -> Starlette:
             return JSONResponse({"error": "a run is already in progress"}, 409)
         if sid not in demo.sessions or not demo._replayable(demo.sessions[sid]):
             return JSONResponse({"error": "unknown session"}, 404)
-        app.state.task = asyncio.create_task(demo.run(sid))
-        return JSONResponse({"ok": True})
-
-    async def race(request: Request):
-        task = request.query_params.get("task", "")
-        if demo.running:
-            return JSONResponse({"error": "a run is already in progress"}, 409)
-        if not demo.raw_config or task not in RACE_TASKS:
-            return JSONResponse({"error": "unknown task"}, 404)
-        app.state.task = asyncio.create_task(demo.race(task))
+        unseen = request.query_params.get("unseen") == "1"
+        if unseen and family(demo.sessions[sid]) is None:
+            return JSONResponse({"error": "this session has no tool family to hide"}, 404)
+        app.state.task = asyncio.create_task(demo.run(sid, unseen))
         return JSONResponse({"ok": True})
 
     async def guess_write(_: Request):
@@ -263,8 +290,8 @@ def build_app(demo: Demo) -> Starlette:
             return JSONResponse({"error": "wait for the run to finish"}, 409)
         return JSONResponse(await demo.guess_write())
 
-    async def saved(_: Request):
-        path = demo.out_dir / "last-run.json"
+    async def saved(request: Request):
+        path = demo.saved_path(request.query_params.get("unseen") == "1")
         return FileResponse(path) if path.exists() else JSONResponse([], 404)
 
     async def stream(request: Request):
@@ -287,21 +314,16 @@ def build_app(demo: Demo) -> Starlette:
     app = Starlette(lifespan=lifespan, routes=[
         WebRoute("/", page), WebRoute("/api/info", info), WebRoute("/api/events", stream),
         WebRoute("/api/run", start, methods=["POST"]), WebRoute("/api/saved", saved),
-        WebRoute("/api/race", race, methods=["POST"]),
         WebRoute("/api/guess-write", guess_write, methods=["POST"])])
     return app
 
 
-def serve_demo(cfg: Config, sessions_dir: str | Path, port: int = 8765, config_path: str | Path | None = None,
-               race_train: list[str] | None = None) -> None:
-    """Run the demo page on localhost until interrupted. With ``config_path`` the page can also race two live
-    Claude Code agents, the `on` one trained on ``race_train`` (ledger globs)."""
+def serve_demo(cfg: Config, sessions_dir: str | Path, port: int = 8765) -> None:
+    """Run the demo page on localhost until interrupted."""
     import uvicorn
     sessions = load_sessions(Path(sessions_dir))
     if len(sessions) < 2:
         raise SystemExit(f"need at least 2 recorded sessions in {sessions_dir}; run scripts/record_sessions.py")
     print(f"starting tool servers, then open http://127.0.0.1:{port}", flush=True)
-    raw = Path(config_path).resolve() if config_path else None
-    train = [str(Path(g).resolve()) for g in race_train or []]
-    uvicorn.run(build_app(Demo(cfg, sessions, Path(cfg.ledger_dir) / "demo", raw, train)), host="127.0.0.1", port=port,
+    uvicorn.run(build_app(Demo(cfg, sessions, Path(cfg.ledger_dir) / "demo")), host="127.0.0.1", port=port,
                 log_level="warning")

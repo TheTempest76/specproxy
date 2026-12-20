@@ -133,6 +133,7 @@ class Proxy:
         self._real_inflight: Counter[tuple] = Counter()  # forwarded calls in flight, by cache key
         self.sie = make_sie_client(cfg.sie)
         self._transfer: ToolTransfer | None = None  # set once the tool list is embedded (sie_transfer)
+        self.transfer_info: dict | None = None  # what that took: tools, texts, model, seconds
         self.predictor = self._new_predictor()
         self._training: list[list[Call]] = []  # what the predictor was trained on, for retraining
         self._generation = 0  # bumped on reset_session: a retrain started before it must not swap in
@@ -301,12 +302,15 @@ class Proxy:
     async def _prepare_transfer(self, tools: list[types.Tool]) -> None:
         """Embed the tool list once, in the background, then let the predictor use it. Fail open."""
         try:
+            t0 = time.monotonic()
             tr = ToolTransfer(tools, self.sie.embed)
             if await asyncio.to_thread(tr.prepare):
                 self._transfer = tr
                 if isinstance(self.predictor, ResultAwarePredictor):
                     self.predictor.transfer = tr
-                self.ledger.log("transfer_ready", self.session_id, tools=len(tools))
+                self.transfer_info = {"tools": len(tools), "texts": len(tr.vec) + len(tr.arg_vec),
+                                      "model": self.cfg.sie.embed_model, "seconds": round(time.monotonic() - t0, 2)}
+                self.ledger.log("transfer_ready", self.session_id, **self.transfer_info)
         except Exception:  # noqa: BLE001
             pass
 
@@ -380,15 +384,20 @@ class Proxy:
             if v is not None and v.ok:
                 pending.add(cand.call.key)
                 if cand.score >= self.cfg.speculation.min_score:
-                    launch.append(cand.call)
+                    launch.append(cand)
             else:
                 self.ledger.log("spec_blocked", sid, tool=t, reason=v.reason if v else "unknown tool")
         self._pending = pending
         if rows:
             self.ledger.log("prediction", sid, after=args_call.tool, candidates=rows)
         if self.cfg.mode == "on":
-            for call in launch:
-                self._launch(sid, call)
+            for cand in launch:
+                self._launch(sid, cand.call)
+        analogies = dict.fromkeys(c.call.tool for c in launch if c.kind[:1] == ("transfer",))
+        for tool in analogies:  # after launching: explaining must not delay the early calls
+            why = await asyncio.to_thread(self.predictor.explain_transfer, args_call.tool, tool)
+            if why:
+                self.ledger.log("sie_analogy", sid, **why)
 
     # -- speculation -------------------------------------------------------
     def _launch(self, sid, call: Call) -> None:

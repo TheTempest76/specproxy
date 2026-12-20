@@ -237,3 +237,31 @@ async def test_demo_runs_both_lanes_and_never_replays_a_write(tmp_path):
         blocked = await demo.guess_write()
     assert "error" in blocked  # the fake server has none of GitHub's write tools
     assert not any(c["tool"] == "delete_everything" for c in upstream_calls(tmp_path))
+
+
+async def test_unseen_demo_hides_the_family_and_only_the_right_lane_has_embeddings(tmp_path, monkeypatch):
+    """Items are hidden from training; learnt from "search -> search" only. With embeddings the right lane is
+    given the analogy machinery, the left one isn't; the left proxy goes back to pass-through afterwards."""
+    from specproxy import demo as demo_mod
+    from specproxy.replay import RecordedCall
+    monkeypatch.setattr(demo_mod, "FAMILIES", {"item": {"list_items", "get_item"}})
+    cfg = on_cfg(tmp_path)
+    cfg.predictor.kind = "result"
+    rec = lambda start, tool, result, **a: RecordedCall(tool, a, None, 0.5, True, result, start)
+    items = lambda: [rec(0, "list_items", '["item-1"]'), rec(1.2, "get_item", "{}", id="item-1")]
+    searches = [rec(0, "search", "[]", q="a"), rec(1, "search", "[]", q="b")]
+    demo = demo_mod.Demo(cfg, {"a": items(), "b": items(), "c": searches}, tmp_path / "out")
+    async with demo.connected():
+        off, on = demo.proxies["off"], demo.proxies["on"]
+        await demo.run("a", unseen=True)  # the stub SIE has no embeddings: say so instead of faking it
+        assert demo.run_events[-1]["kind"] == "run_error" and "no embeddings" in demo.run_events[-1]["error"]
+        assert off.cfg.mode == "off"
+        on.sie.embed = lambda texts, model=None, background=True: [[float(len(t)), 1.0] for t in texts]
+        await demo.run("a", unseen=True)
+        start, end = demo.run_events[0], demo.run_events[-1]
+        assert (start["hidden"], start["trained_on"], start["embedding"]["tools"]) == ("item", 1, 5)
+        assert (end["kind"], end["same"]) == ("run_end", 2)
+        assert on.predictor.transfer is not None and off.predictor.transfer is None
+        assert off.cfg.mode == "off" and demo.saved_path(unseen=True).exists() and not demo.saved_path().exists()
+        with pytest.raises(ValueError):
+            await demo.run("c", unseen=True)

@@ -346,14 +346,34 @@ class ResultAwarePredictor:
         total, out = sum(nexts.values()), []
         for learnt, n in nexts.most_common(3):
             tool = live(learnt)
-            every = {a for seen in self._args_seen[(prev, learnt)] for a in seen}
-            sourced = {a for (p, t, a) in self._sources if (p, t) == (prev, learnt)}
-            field = tr.arg_map(learnt, tool, every, sourced)  # list_commits has no "number": look in "sha"
+            field = self._arg_map(prev, learnt, tool)  # list_commits has no "number": look in "sha"
             for args, share, pos in self._fill(learnt, history, prev=prev, live=live, field=field.get):
                 mapped = {field[a]: v for a, v in args.items() if a in field}
                 if tr.fits(tool, mapped):
                     out.append(Candidate(Call(tool, mapped), n / total * share, ("transfer", last, tool, pos)))
         return out
+
+    def _arg_map(self, prev: str, learnt: str, tool: str) -> dict[str, str]:
+        """Arguments of ``learnt``, as seen after ``prev``, -> arguments of the unseen ``tool``."""
+        every = {a for seen in self._args_seen[(prev, learnt)] for a in seen}
+        sourced = {a for (p, t, a) in self._sources if (p, t) == (prev, learnt)}
+        return self.transfer.arg_map(learnt, tool, every, sourced)
+
+    def explain_transfer(self, last: str, tool: str) -> dict | None:
+        """Why ``tool`` was guessed after the unseen ``last``: the embedding lookups behind it, for people to
+        read. None if the guess did not come from an analogy."""
+        tr = self.transfer
+        analog = tr.analog(last, self._next_tool) if tr and not self._next_tool.get(last) else None
+        if analog is None:
+            return None
+        prev, similarity = analog
+        for learnt, _ in self._next_tool[prev].most_common(3):
+            match = tr.counterpart(prev, learnt, last)
+            if match and match[0] == tool:
+                renamed = {a: b for a, b in self._arg_map(prev, learnt, tool).items() if a != b}
+                return {"last": last, "analog": prev, "analog_similarity": round(similarity, 2), "learnt": learnt,
+                        "tool": tool, "tool_similarity": round(match[1], 2), "renamed": renamed}
+        return None
 
     def _fill(self, tool: str, history: list[Call], prev: str | None = None,
               live: Callable[[str], str] | None = None,

@@ -1,5 +1,9 @@
 # 15 - Two live agents racing
 
+> **Removed later the same day (20 Dec).** Two live agents think for different lengths of time, and that difference
+> was bigger than the 1-2 s SpecProxy saves, so the picture could point either way. It also showed nothing of SIE.
+> [Note 17](17-unseen-tools-demo.md) is what replaced it. Kept here for the lessons, above all the slow-start bug.
+
 ## Why
 The replay demo is the fair comparison: one recorded session, the agent's own pauses, the same calls through
 both lanes. But it is a replay, and the first question is always "does it work with a real agent?". The race

@@ -80,3 +80,13 @@ def test_no_embeddings_means_no_guesses_on_unseen_tools():
     p, _ = _trained(embed=lambda texts: None)  # SIE has no opinion
     hist = [Call("list_pull_requests", {"owner": "x", "repo": "y"}, '[{"number": 71}]')]
     assert not any(c.call.tool == "pull_request_read" for c in p.predict(hist, 4))
+
+
+def test_explains_an_analogy_and_only_an_analogy():
+    p, _ = _trained()
+    why = p.explain_transfer("list_commits", "get_commit")
+    assert (why["analog"], why["learnt"], why["tool"]) == ("list_issues", "issue_read", "get_commit")
+    assert why["renamed"] == {"issue_number": "sha"} and 0 < why["analog_similarity"] <= 1
+    assert p.explain_transfer("list_issues", "issue_read") is None  # learnt directly: no embeddings involved
+    p.transfer = None
+    assert p.explain_transfer("list_commits", "get_commit") is None
