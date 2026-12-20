@@ -39,3 +39,22 @@ server: about 15 s on this machine, the same for both lanes, and not counted in 
   save. Say so on stage, and point at the waiting numbers. The replay above it is the controlled experiment.
 - Each race costs two Claude Code runs (about 30 s each) and GitHub reads with your token.
 - "Show last run" replays the most recent run, race or replay: the fallback if the network misbehaves.
+
+## The race that made SpecProxy look slower (20 Dec, fixed)
+The first races on the page showed the SpecProxy agent finishing *later*. The ledgers said why: its proxy opened
+1.8 s after the other one, because it trained its predictor (58 sessions, with calibration: 1.6 s) before it
+could answer Claude. Every tool wait was shorter, but the whole lane started late.
+
+First fix tried: train in the background and serve at once. Worse: training competed with the first call for the
+Python interpreter, GitHub's first answer took 3.4 s instead of 1 s, and the guesses after the list were lost
+(the predictor wasn't ready yet). **Analogy:** a waiter who takes your order while still reading the menu
+himself: neither job goes well.
+
+Real fix: make training fast and keep it before serving. Most of the time went to regexes scanning 20,000-char
+results for values that weren't there, once per calibration fold. Now: a plain substring check first, each JSON
+key found by looking back from the value instead of scanning every key, and results cached. 5.3 s -> 0.3-0.7 s
+under the same load, replay numbers unchanged. The page also times each race lane from its agent's first tool
+call, so starting Claude and its servers isn't counted.
+
+After the fix: triage 2.4 s -> 1.0 s of waiting (3 of 3 early calls used), PRs 2.6 s -> 1.2 s (2 of 4), and the
+SpecProxy agent's last tool result came 1.0-1.3 s earlier in absolute terms despite starting 0.2 s later.
