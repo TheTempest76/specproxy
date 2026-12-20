@@ -295,6 +295,13 @@ $("write").onclick = async () => {
   v.append(el("strong", "", r.launched ? "Ran early. That is a bug." : "Blocked. Nothing was sent."), el("br"),
     "The predictor guessed ", el("code", "", r.tool), ". Reason: " + r.reason + ".");
 };
+// Sessions to show first, in this order; the rest keep theirs. Ids not recorded here are ignored.
+const FIRST = { unseen: ["session-09", "more/session-04", "session-07", "session-08", "session-13"],
+  known: ["more/session-05", "more/session-03", "session-13", "session-09", "session-15"] };
+function pinned(sessions, ids) {
+  const rank = s => { const i = ids.indexOf(s.id); return i < 0 ? ids.length : i; };
+  return [...sessions].sort((a, b) => rank(a) - rank(b));
+}
 // Picker groups. An option's value is the query the run needs.
 function groups(sessions, groupOf, label, kind) {
   return [...new Set(sessions.map(groupOf))].map(g => {
@@ -306,8 +313,8 @@ function groups(sessions, groupOf, label, kind) {
 async function boot() {
   info = await (await fetch("/api/info")).json();
   $("pick").replaceChildren(
-    ...groups(info.unseen, s => s.family, f => "New tools, SIE guesses: no " + f + " history", "&unseen=1"),
-    ...groups(info.sessions, s => s.server, server => "Known tools: " + server + " server", ""));
+    ...groups(pinned(info.unseen, FIRST.unseen), s => s.family, f => "New tools, SIE guesses: no " + f + " history", "&unseen=1"),
+    ...groups(pinned(info.sessions, FIRST.known), s => s.server, server => "Known tools: " + server + " server", ""));
   const options = [...$("pick").options].map(o => o.value), want = new URLSearchParams(location.search).get("session");
   $("pick").value = [want, "session-09&unseen=1", "session-09"].find(v => options.includes(v)) ?? options[0];
   $("siemodel").textContent = "Pick a session under “New tools” to see SIE guess for tools SpecProxy has no history on.";

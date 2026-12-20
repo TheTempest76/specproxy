@@ -18,6 +18,9 @@ Think of a shop with two tills that sell the same things. One till is easier to 
 4. **Layout.** A time axis under each lane, think times on the bars, a "65% less" headline, and the SIE panel next to the
    activity feed and the safety gate.
 
+5. **Presentation picks first.** `FIRST` in demo.html lists the sessions shown at the top of each kind; the rest keep their
+   order.
+
 ## Why not show Claude's answers?
 The demo replays a recorded agent's calls. Claude does not run in either lane, so there is no answer per lane to
 compare, and the recordings didn't keep the final text. Even two real runs would word their answers differently. What
