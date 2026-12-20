@@ -189,7 +189,9 @@ class Proxy:
             raise RuntimeError("no upstream MCP server could be started")
         await self.refresh_tools()
         if self.cfg.mode != "off":  # off never predicts: nothing to learn
-            self._spawn(self._train_then_learn())
+            self._train_predictor()
+            if self.cfg.predictor.learn_from_use or self.cfg.predictor.sie_links:
+                self._spawn(self._learn_from_use())
         p = self.cfg.predictor
         if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
             self.sie.warm_up(rerank=p.sie_rerank, entities=p.sie_entities)
@@ -199,18 +201,14 @@ class Proxy:
         print(f"specproxy: skipping upstream '{name}' ({type(error).__name__}); is it installed and running?",
               file=sys.stderr)  # stdout is the MCP channel
 
-    async def _train_then_learn(self) -> None:
-        """Train in the background, so the proxy serves at once: training on ~60 sessions takes over a second,
-        and the first call never needs a guess (guesses follow results). Then learn from past use."""
-        gen = self._generation
+    def _train_predictor(self) -> None:
+        """Learn from train_ledgers before serving, so the first guess is ready (about 0.3 s for 60 sessions).
+        In the background it competed with the first call for the interpreter and missed the first guess.
+        Fail open: no predictor is better than a broken proxy."""
         try:
-            pred, sessions = await asyncio.to_thread(self._trained_predictor)
-            if gen == self._generation:
-                self.predictor, self._training = pred, sessions
-        except Exception:  # noqa: BLE001 - fail open: no predictor is better than a broken proxy
+            self.predictor, self._training = self._trained_predictor()
+        except Exception:  # noqa: BLE001
             pass
-        if self.cfg.predictor.learn_from_use or self.cfg.predictor.sie_links:
-            await self._learn_from_use()
 
     def _trained_predictor(self):
         """A new predictor trained on train_ledgers, and the sessions it learnt from."""

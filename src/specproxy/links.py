@@ -9,6 +9,7 @@ early-call URL check (public https, no query string) before it can run.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Callable
 
 import numpy as np
@@ -21,6 +22,7 @@ _ASSET = re.compile(r"\.(png|jpe?g|gif|svg|webp|ico|css|js|woff2?|zip|tar|gz|pdf
 _BARE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
 
+@lru_cache(maxsize=256)  # training asks for the same pages' links again and again
 def page_links(page_url: str, text: str) -> list[tuple[str, str]]:
     """(anchor text, absolute URL) for every link in a fetched page, in document order, first anchor kept.
     Markdown links are resolved against the page's address; fragments are dropped. Skipped: the page itself,
@@ -36,7 +38,7 @@ def page_links(page_url: str, text: str) -> list[tuple[str, str]]:
             continue
         seen.add(url)
         out.append((anchor, url))
-    return out
+    return out  # callers must not change it: it is cached
 
 
 def link_text(anchor: str, url: str) -> str:

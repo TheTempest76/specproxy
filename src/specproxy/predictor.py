@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
+from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
@@ -98,7 +99,24 @@ def _json_token(value) -> str | None:
     return json.dumps(value)
 
 
+_JSON_KEY = re.compile(r'"([^"\\]{1,64})"\s*:\s*$')
+_JSON_END = re.compile(r"\s*[,}\]]")
+
+
 def find_sources(result: str, value, page_url: str = "") -> set[str]:
+    """Cached ``_find_sources``: calibration asks the same question in every fold."""
+    try:
+        return set(_cached_sources(result, value, page_url))
+    except TypeError:  # an unhashable value (a list argument)
+        return _find_sources(result, value, page_url)
+
+
+@lru_cache(maxsize=8192, typed=True)  # typed: True, 1 and 1.0 are different arguments
+def _cached_sources(result: str, value, page_url: str) -> frozenset[str]:
+    return frozenset(_find_sources(result, value, page_url))
+
+
+def _find_sources(result: str, value, page_url: str = "") -> set[str]:
     """Where in ``result`` an argument value came from: ``json:<key>`` for a JSON field holding it,
     ``link`` for a link on the page (relative ones resolved against ``page_url``), ``url`` for a URL found in
     plain text, ``near:<two words>`` for a number the text spells out ("a start_index of 15000").
@@ -107,18 +125,31 @@ def find_sources(result: str, value, page_url: str = "") -> set[str]:
     tokens = {t for t in (_json_token(value), _json_token(str(value)) if isinstance(value, int) else None,
                           _json_token(int(value)) if isinstance(value, str) and value.isdigit() else None) if t}
     for tok in tokens:
-        for m in re.finditer(r'"([^"\\]{1,64})"\s*:\s*' + re.escape(tok) + r"(?=\s*[,}\]])", result):
-            out.add("json:" + m.group(1))
+        if tok not in result:  # a plain substring check first: most values aren't in most results
+            continue
+        i = result.find(tok)
+        while i != -1:  # each occurrence: a JSON value if a "key": comes just before it and , } or ] after
+            if _JSON_END.match(result, i + len(tok)) and (m := _JSON_KEY.search(result[max(0, i - 80):i])):
+                out.add("json:" + m.group(1))
+            i = result.find(tok, i + 1)
     if isinstance(value, str) and value.startswith(("http://", "https://")):
-        if value in {u for _, u in page_links(page_url, result)}:
+        if _url_tail(value) in result and value in {u for _, u in page_links(page_url, result)}:
             out.add("link")
         elif value in result:
             out.add("url")
     if not out and isinstance(value, int) and not isinstance(value, bool) and value >= 10:
-        m = re.search(r"([A-Za-z_]+ [A-Za-z_]+) " + str(value) + r"\b", result)
-        if m:
-            out.add("near:" + m.group(1))
+        for n in re.finditer(r"(?<![\w.])" + str(value) + r"\b", result):  # find the number, then look back
+            m = re.search(r"([A-Za-z_]+ [A-Za-z_]+) $", result[max(0, n.start() - 60):n.start()])
+            if m:
+                out.add("near:" + m.group(1))
+                break
     return out
+
+
+def _url_tail(url: str) -> str:
+    """The last path segment of a URL: present in the page text whether the link was relative or absolute."""
+    tail = url.rstrip("/").rsplit("/", 1)[-1]
+    return tail or url
 
 
 # What GLiNER should look for, by argument name. Zero-shot: any plain phrase works as a label.
