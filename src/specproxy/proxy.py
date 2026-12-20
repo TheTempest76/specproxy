@@ -188,9 +188,8 @@ class Proxy:
         if self.cfg.upstreams and not self.upstreams:
             raise RuntimeError("no upstream MCP server could be started")
         await self.refresh_tools()
-        self._train_predictor()
-        if self.cfg.mode != "off" and (self.cfg.predictor.learn_from_use or self.cfg.predictor.sie_links):
-            self._spawn(self._learn_from_use())
+        if self.cfg.mode != "off":  # off never predicts: nothing to learn
+            self._spawn(self._train_then_learn())
         p = self.cfg.predictor
         if self.cfg.mode != "off" and (p.sie_rerank or p.sie_entities) and hasattr(self.sie, "warm_up"):
             self.sie.warm_up(rerank=p.sie_rerank, entities=p.sie_entities)
@@ -200,19 +199,30 @@ class Proxy:
         print(f"specproxy: skipping upstream '{name}' ({type(error).__name__}); is it installed and running?",
               file=sys.stderr)  # stdout is the MCP channel
 
-    def _train_predictor(self) -> None:
-        """Learn from recorded ledgers. Fail open: no predictor is better than a broken proxy."""
+    async def _train_then_learn(self) -> None:
+        """Train in the background, so the proxy serves at once: training on ~60 sessions takes over a second,
+        and the first call never needs a guess (guesses follow results). Then learn from past use."""
+        gen = self._generation
         try:
-            sessions = []
-            for pattern in self.cfg.predictor.train_ledgers:
-                p = Path(pattern)
-                paths = sorted(p.parent.glob(p.name)) if any(ch in p.name for ch in "*?[") else [p]
-                for path in paths:
-                    sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
-            self.predictor.train(sessions)
-            self._training = sessions
-        except Exception:  # noqa: BLE001
+            pred, sessions = await asyncio.to_thread(self._trained_predictor)
+            if gen == self._generation:
+                self.predictor, self._training = pred, sessions
+        except Exception:  # noqa: BLE001 - fail open: no predictor is better than a broken proxy
             pass
+        if self.cfg.predictor.learn_from_use or self.cfg.predictor.sie_links:
+            await self._learn_from_use()
+
+    def _trained_predictor(self):
+        """A new predictor trained on train_ledgers, and the sessions it learnt from."""
+        sessions = []
+        for pattern in self.cfg.predictor.train_ledgers:
+            p = Path(pattern)
+            paths = sorted(p.parent.glob(p.name)) if any(ch in p.name for ch in "*?[") else [p]
+            for path in paths:
+                sessions += [[c.call for c in s] for s in sessions_from_events(read_ledger(path))]
+        pred = self._new_predictor()
+        pred.train(sessions)
+        return pred, sessions
 
     def _own_sessions(self) -> list[list[Call]]:
         """This proxy's own past sessions: the newest ledgers in ledger_dir with results recorded, not counting

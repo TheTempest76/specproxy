@@ -104,7 +104,7 @@ details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
   <span><i style="background:var(--amber)"></i>agent waiting on a tool</span>
   <span><i style="border:2px dashed var(--rust)"></i>running early</span>
   <span><i style="border:2px solid var(--rust);background:#FBEBD9"></i>early result used</span>
-  <span id="bootkey" hidden><i class="boot"></i>starting Claude and its tool servers</span>
+  <span id="bootkey" hidden><i class="boot"></i>starting Claude and its tool servers (not counted)</span>
 </div>
 <section id="result" aria-live="polite"></section>
 
@@ -194,12 +194,13 @@ function draw() {
   const span = Math.max(5, shown(S.off), shown(S.on)) * 1.04;
   for (const key of ["off", "on"]) {
     const L = S[key], box = $(key), T = shown(L), pos = s => (100 * s / span) + "%";
-    box.querySelector("[data-e]").textContent = sec(T);
+    const first = Math.min(...L.calls.filter(Boolean).map(c => c.start), T);
+    // A race counts from each agent's first tool call: starting Claude and its servers is not SpecProxy's speed.
+    box.querySelector("[data-e]").textContent = sec(S.race ? T - first : T);
     box.querySelector("[data-w]").textContent = sec(blocked(L, T));
     const model = [], tool = [];
     const bar = (cls, a, b, text) => { const s = el("div", "seg " + cls, text); s.style.left = pos(a);
       if (cls !== "hit") s.style.width = pos(Math.max(0, b - a)); s.title = text || ""; return s; };
-    const first = Math.min(...L.calls.filter(Boolean).map(c => c.start), T);
     let cur = S.race ? first : 0;
     if (S.race && first > 0.05) model.push(bar("boot", 0, first, "starting"));
     for (const c of L.calls.filter(Boolean).sort((a, b) => a.start - b.start)) {
