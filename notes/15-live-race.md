@@ -1,0 +1,41 @@
+# 15 - Two live agents racing
+
+## Why
+The replay demo is the fair comparison: one recorded session, the agent's own pauses, the same calls through
+both lanes. But it is a replay, and the first question is always "does it work with a real agent?". The race
+answers that on screen: two real Claude Code agents, same task, same moment.
+
+## How it works
+`race.py`, started from the demo page ("Race two live agents"), or `POST /api/race?task=<id>`.
+
+1. Two lane configs are written to a temp folder from the config file *as written*, so `${GITHUB_TOKEN}` and
+   `${SIE_API_KEY}` stay placeholders and no secret touches the disk. The `off` lane is a pass-through; the `on`
+   lane learns from `data/sessions`, `data/heldout` and `data/web` (`--race-train` on `specproxy demo`).
+   Both force GitHub's server read-only (`GITHUB_READ_ONLY=1`), and `learn_from_use` is off, so a race never
+   learns from the race before it.
+2. Two headless `claude -p` processes start together, each with its own SpecProxy as its only MCP server and only
+   the read tools allowed (the same `READ_TOOLS` list the recorder uses), in an empty folder.
+3. The demo server follows both ledgers as they are written and turns them into the same page events the replay
+   uses (`call_start`, `call_end`, `spec_launch`, `spec_hit`...), timed by each event's wall clock. So the
+   lanes, the dashed "running early" boxes and the feed all work unchanged.
+4. When an agent answers, its lane ends and the first lines of its answer appear under it. The result strip shows
+   waiting on tools, time from first tool call to answer, early calls used, and calls each agent made.
+
+**Analogy: two cooks, same recipe, one with a kitchen porter** who lays out the next ingredients while the cook is
+still reading the recipe. The cooks don't read at the same speed, so judge the porter by how long each cook
+stood waiting for ingredients, not by who finished first.
+
+## Measured, first two races (20 Dec)
+| Task | Calls (off / on) | Early calls used | Tool waits, on lane |
+|---|---|---|---|
+| Triage pallets/werkzeug: list, open three | 4 / 4 | 3 of 3 | the three `issue_read`: 0.00 s each, vs about 0.9 s off |
+| Review two PRs in pallets/jinja | 3 / 3 | 2 of 4 | |
+
+The striped bar before the first call is Claude Code starting and launching its proxy and GitHub's Docker
+server: about 15 s on this machine, the same for both lanes, and not counted in the comparison.
+
+## Watch out for
+- It is live: both agents can choose different calls, and Claude's thinking time varies more than the tools
+  save. Say so on stage, and point at the waiting numbers. The replay above it is the controlled experiment.
+- Each race costs two Claude Code runs (about 30 s each) and GitHub reads with your token.
+- "Show last run" replays the most recent run, race or replay: the fallback if the network misbehaves.

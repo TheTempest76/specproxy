@@ -19,6 +19,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 12 | [Running early for real, results, demo](12-live-speculation-and-results.md) | M6, demo |
 | 13 | [A fair test, fewer wasted calls, learning from use](13-heldout-calibration-learning.md) | held-out, calibration |
 | 14 | [Guessing on tools it has never seen](14-tool-transfer-embeddings.md) | SIE embeddings |
+| 15 | [Two live agents racing](15-live-race.md) | demo |
 
 Done: everything in the original roadmap (eligibility, cache, shadow mode, replay, SIE, live speculation, lossless
 check, recorded sessions, demo), then held-out sessions, calibrated scores and learning from use (13).

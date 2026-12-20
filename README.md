@@ -177,6 +177,12 @@ the same time: one passing calls straight through, one running early calls. The 
 real servers. The predictor has never seen the session it is playing. A button makes the predictor guess a write,
 to show the gate refusing it.
 
+**Race two live agents** gives the same task, at the same moment, to two real headless Claude Code agents: one
+whose tools go straight through, one through SpecProxy. Both follow their own ledgers on the same page. In the
+first race (triage pallets/werkzeug) both made the same four calls, and the three issue reads that SpecProxy had
+started early came back in 0.00 s instead of about 0.9 s. Their thinking differs from run to run, so compare the
+waiting, not the total ([notes/15](notes/15-live-race.md)).
+
 ## Results
 
 24 sessions recorded from Claude Code doing read-only GitHub and web tasks (94 calls). Each is scored by a

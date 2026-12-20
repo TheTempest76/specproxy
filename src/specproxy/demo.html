@@ -45,6 +45,10 @@ select { max-width:420px; }
 .early.used { border-style:solid; background:#FBEBD9; }
 .early.waste { border-color:var(--line); color:var(--soft); }
 .hit { background:var(--rust); width:5px; padding:0; }
+.boot { background:repeating-linear-gradient(45deg,var(--panel),var(--panel) 6px,#fff 6px,#fff 12px); color:var(--soft); }
+.answer { margin:10px 0 0; color:var(--soft); font-size:15px; max-height:4.4em; overflow:auto; }
+.answer:empty { display:none; }
+.sep { width:1px; height:30px; background:var(--line); }
 .legend { display:flex; flex-wrap:wrap; gap:8px 26px; color:var(--soft); font-size:16px; margin:2px 4px 16px; }
 .legend i { display:inline-block; width:26px; height:14px; border-radius:3px; margin-right:8px; vertical-align:-1px; }
 #result { display:none; background:var(--navy); color:var(--paper); border-radius:12px; padding:20px 26px;
@@ -75,6 +79,9 @@ details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
   <select id="pick" aria-label="Recorded session to replay"></select>
   <button class="go" id="go" disabled>Run live</button>
   <button id="saved" hidden>Show last run</button>
+  <span class="sep" aria-hidden="true"></span>
+  <select id="racepick" aria-label="Task for two live agents" hidden></select>
+  <button id="race" hidden>Race two live agents</button>
 </header>
 <p id="status" role="status">Connecting…</p>
 
@@ -83,18 +90,21 @@ details { margin-top:8px; } summary { cursor:pointer; font-weight:600; }
     <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
     <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
   <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+  <p class="answer" data-a></p>
 </section>
 <section class="lane on" id="on">
   <div class="head"><h2>With SpecProxy</h2>
     <div class="stat wait">waiting on tools<span class="num" data-w>0.0 s</span></div>
     <div class="stat">elapsed<span class="num" data-e>0.0 s</span></div></div>
   <div class="rows"><span>Model</span><div class="track model"></div><span>Tools</span><div class="track tool"></div></div>
+  <p class="answer" data-a></p>
 </section>
 <div class="legend">
   <span><i style="background:var(--ink)"></i>model thinking</span>
   <span><i style="background:var(--amber)"></i>agent waiting on a tool</span>
   <span><i style="border:2px dashed var(--rust)"></i>running early</span>
   <span><i style="border:2px solid var(--rust);background:#FBEBD9"></i>early result used</span>
+  <span id="bootkey" hidden><i class="boot"></i>starting Claude and its tool servers</span>
 </div>
 <section id="result" aria-live="polite"></section>
 
@@ -115,7 +125,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const sec = v => v.toFixed(1) + " s", sec2 = v => v.toFixed(2) + " s";
 let S = null, info = null, clock0 = 0, playingSaved = false;
 
-const fresh = () => ({ live: true, end: null, on: lane(), off: lane(), early: new Map(), hits: 0, launched: 0 });
+const fresh = race => ({ live: true, race, end: null, on: lane(), off: lane(), early: new Map(), hits: 0, launched: 0 });
 const lane = () => ({ calls: [], end: null });
 const now = () => (performance.now() - clock0) / 1000;
 
@@ -137,16 +147,20 @@ function freeRow(t) {
 }
 function handle(e) {
   if (e.kind === "run_start") {
-    S = fresh(); clock0 = performance.now() - e.t * 1000; $("feed").replaceChildren(); $("result").className = "";
+    S = fresh(!!e.race); clock0 = performance.now() - e.t * 1000; $("feed").replaceChildren(); $("result").className = "";
+    for (const k of ["off", "on"]) $(k).querySelector("[data-a]").textContent = "";
+    $("bootkey").hidden = !e.race;
     $("status").textContent = (playingSaved ? "Recorded run, not live. " : "Live against the real tool servers. ")
-      + e.title + ". Trained on " + e.trained_on + " other sessions, never on this one.";
+      + (e.race ? "Two real Claude Code agents got the same task at the same moment: “" + e.title.replace(/^Race: /, "")
+        + "” Their thinking differs from run to run, so compare the time spent waiting on tools."
+        : e.title + ". Trained on " + e.trained_on + " other sessions, never on this one.");
     setBusy(true); requestAnimationFrame(draw); return;
   }
   if (!S) return;
   const L = S[e.lane];
   if (e.kind === "call_start") L.calls[e.n] = { start: e.t, tool: e.tool, args: e.args };
   if (e.kind === "call_end") Object.assign(L.calls[e.n], { end: e.t, waited: e.waited });
-  if (e.kind === "lane_end") L.end = e.t;
+  if (e.kind === "lane_end") { L.end = e.t; if (e.answer) $(e.lane).querySelector("[data-a]").textContent = "Claude: " + e.answer; }
   if (e.kind === "spec_launch") {
     S.launched++; S.early.set(e.args_hash, { start: e.t, row: freeRow(e.t), label: name(e.tool, e.args), args: e.args, tool: e.tool });
     say(e.t, "Runs early:", name(e.tool, e.args), "early-t");
@@ -185,7 +199,9 @@ function draw() {
     const model = [], tool = [];
     const bar = (cls, a, b, text) => { const s = el("div", "seg " + cls, text); s.style.left = pos(a);
       if (cls !== "hit") s.style.width = pos(Math.max(0, b - a)); s.title = text || ""; return s; };
-    let cur = 0;
+    const first = Math.min(...L.calls.filter(Boolean).map(c => c.start), T);
+    let cur = S.race ? first : 0;
+    if (S.race && first > 0.05) model.push(bar("boot", 0, first, "starting"));
     for (const c of L.calls.filter(Boolean).sort((a, b) => a.start - b.start)) {
       const end = c.end ?? T;
       if (c.start - cur > 0.05) model.push(bar("think", cur, c.start, "think"));
@@ -205,17 +221,32 @@ function finish(e) {
   draw();
   const offW = blocked(S.off, S.off.end), onW = blocked(S.on, S.on.end), r = $("result");
   const cell = (n, text) => { const d = el("div"); d.append(el("span", "num", n), document.createTextNode(text)); return d; };
+  if (e.race) {
+    const first = L => Math.min(...L.calls.filter(Boolean).map(c => c.start), L.end), calls = L => L.calls.filter(Boolean).length;
+    r.replaceChildren(cell(sec(offW) + " → " + sec(onW), "waiting on tools"),
+      cell(sec(S.off.end - first(S.off)) + " → " + sec(S.on.end - first(S.on)), "first tool call to answer"),
+      cell(S.hits + " of " + S.launched, "early calls used"),
+      cell(calls(S.off) + " / " + calls(S.on), "calls each agent made"));
+    r.className = "show"; $("saved").hidden = false; return;
+  }
   r.replaceChildren(cell(sec(offW) + " → " + sec(onW), "waiting on tools"),
     cell(sec(S.off.end) + " → " + sec(S.on.end), "until the last result"),
     cell(S.hits + " of " + S.launched, "early calls used"),
     cell(e.same + " of " + e.compared, "results identical in both lanes"));
   r.className = "show"; $("saved").hidden = false;
 }
-function setBusy(b) { $("go").disabled = $("write").disabled = $("saved").disabled = $("pick").disabled = b; }
+function setBusy(b) { $("go").disabled = $("write").disabled = $("saved").disabled = $("pick").disabled =
+  $("race").disabled = $("racepick").disabled = b; }
 
 $("go").onclick = async () => {
   playingSaved = false; setBusy(true);
   const r = await fetch("/api/run?session=" + encodeURIComponent($("pick").value), { method: "POST" });
+  if (!r.ok) { setBusy(false); $("status").textContent = (await r.json()).error; }
+};
+$("race").onclick = async () => {
+  playingSaved = false; setBusy(true);
+  $("status").textContent = "Starting two Claude Code agents and their tool servers…";
+  const r = await fetch("/api/race?task=" + encodeURIComponent($("racepick").value), { method: "POST" });
   if (!r.ok) { setBusy(false); $("status").textContent = (await r.json()).error; }
 };
 $("saved").onclick = async () => {
@@ -238,6 +269,10 @@ async function boot() {
   $("gate").textContent = ok + " of " + info.tools.length + " tools may run early. The rest always wait for the agent.";
   $("tools").replaceChildren(...info.tools.map(t => { const d = el("div"); d.append(el("code", "", t.name), el("span", "", t.ok ? "may run early" : t.reason)); return d; }));
   $("saved").hidden = !info.saved_run; $("go").disabled = false;
+  if (info.race_tasks.length) {
+    $("racepick").replaceChildren(...info.race_tasks.map(t => { const o = el("option", "", t.task.split(":")[0].split(". ")[0]); o.value = t.id; o.title = t.task; return o; }));
+    $("racepick").hidden = $("race").hidden = false;
+  }
   $("status").textContent = "Connected to " + info.upstreams.join(" and ") + ". Pick a recorded agent session and run it.";
   new EventSource("/api/events").onmessage = m => handle(JSON.parse(m.data));
 }

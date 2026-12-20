@@ -16,9 +16,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-READ_TOOLS = ["list_issues", "issue_read", "search_issues", "list_pull_requests", "pull_request_read",
-              "search_pull_requests", "get_file_contents", "search_code", "list_commits", "get_commit",
-              "list_releases", "get_latest_release", "get_release_by_tag", "list_tags", "fetch"]
+from specproxy.race import READ_TOOLS  # noqa: E402 - one list for recording and racing
 
 TRIAGE = ("List the open issues in {0}, most commented first (5 per page). Then open the three most "
           "discussed and summarise each in two sentences.")

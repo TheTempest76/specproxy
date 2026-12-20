@@ -39,6 +39,9 @@ def main(argv: list[str] | None = None) -> None:
     d.add_argument("-c", "--config", default="specproxy.yaml")
     d.add_argument("--sessions", default="data/sessions", help="folder of recorded ledgers")
     d.add_argument("--port", type=int, default=8765)
+    d.add_argument("--race-train", nargs="*", default=["data/sessions/*.jsonl", "data/heldout/*.jsonl",
+                                                       "data/web/*.jsonl"],
+                   help="ledgers the live racing agent's predictor learns from (globs)")
     w = sub.add_parser("watch", help="live view of the proxy: follows the newest ledger and prints guesses and hits")
     w.add_argument("-c", "--config", default="specproxy.yaml")
     w.add_argument("--file", default=None, help="follow this ledger instead of the newest one")
@@ -52,7 +55,7 @@ def main(argv: list[str] | None = None) -> None:
         print_report(args.ledger)
     elif args.cmd == "demo":
         from .demo import serve_demo
-        serve_demo(load_config(args.config), args.sessions, args.port)
+        serve_demo(load_config(args.config), args.sessions, args.port, args.config, args.race_train)
     elif args.cmd == "watch":
         from .watch import watch
         watch(load_config(args.config).ledger_dir, args.file)

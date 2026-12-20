@@ -22,6 +22,7 @@ from .config import Config
 from .ledger import Ledger, read_ledger
 from .predictor import Call, Candidate
 from .proxy import Proxy, _comparable
+from .race import TASKS as RACE_TASKS, Race
 from .replay import RecordedCall, sessions_from_events
 
 PAGE = Path(__file__).with_name("demo.html")
@@ -79,8 +80,10 @@ def schedule(session: list[RecordedCall]) -> list[tuple[int | None, float]]:
 class Demo:
     """Two live proxies and the state of the current run."""
 
-    def __init__(self, cfg: Config, sessions: dict[str, list[RecordedCall]], out_dir: Path) -> None:
+    def __init__(self, cfg: Config, sessions: dict[str, list[RecordedCall]], out_dir: Path,
+                 raw_config: Path | None = None, train: list[str] | None = None) -> None:
         self.cfg, self.sessions, self.out_dir = cfg, sessions, out_dir
+        self.raw_config, self.train = raw_config, train or []  # for the race: the config file, as written
         self.proxies: dict[str, Proxy] = {}
         self.clients: dict[str, Client] = {}
         self.listeners: set[asyncio.Queue] = set()
@@ -127,7 +130,8 @@ class Demo:
             tools.append({"name": name, "ok": v.ok, "reason": v.reason})
         usable = {sid: s for sid, s in self.sessions.items() if self._replayable(s)}
         return {"sessions": [{"id": sid, "title": title(s)} for sid, s in usable.items()], "tools": tools,
-                "upstreams": list(on.upstreams), "saved_run": (self.out_dir / "last-run.json").exists()}
+                "upstreams": list(on.upstreams), "saved_run": (self.out_dir / "last-run.json").exists(),
+                "race_tasks": [{"id": k, "task": v} for k, v in RACE_TASKS.items()] if self.raw_config else []}
 
     def _replayable(self, session: list[RecordedCall]) -> bool:
         """Only sessions made purely of calls the gate considers read-only: the demo must not write."""
@@ -151,6 +155,17 @@ class Demo:
                     if not (a.is_error and b.is_error)]
             self.emit("run_end", same=sum(same), compared=len(same))
             self.out_dir.mkdir(parents=True, exist_ok=True)
+            (self.out_dir / "last-run.json").write_text(json.dumps(self.run_events), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            self.emit("run_error", error=f"{type(e).__name__}: {str(e)[:200]}")
+        finally:
+            self.running = False
+
+    async def race(self, task_id: str) -> None:
+        """Two real Claude Code agents, same task, same moment: one through SpecProxy off, one on."""
+        self.run_events, self.t0, self.running = [], time.monotonic(), True
+        try:
+            await Race(self.raw_config, self.train, self.out_dir, self.emit).run(RACE_TASKS[task_id])
             (self.out_dir / "last-run.json").write_text(json.dumps(self.run_events), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             self.emit("run_error", error=f"{type(e).__name__}: {str(e)[:200]}")
@@ -234,6 +249,15 @@ def build_app(demo: Demo) -> Starlette:
         app.state.task = asyncio.create_task(demo.run(sid))
         return JSONResponse({"ok": True})
 
+    async def race(request: Request):
+        task = request.query_params.get("task", "")
+        if demo.running:
+            return JSONResponse({"error": "a run is already in progress"}, 409)
+        if not demo.raw_config or task not in RACE_TASKS:
+            return JSONResponse({"error": "unknown task"}, 404)
+        app.state.task = asyncio.create_task(demo.race(task))
+        return JSONResponse({"ok": True})
+
     async def guess_write(_: Request):
         if demo.running:
             return JSONResponse({"error": "wait for the run to finish"}, 409)
@@ -263,16 +287,21 @@ def build_app(demo: Demo) -> Starlette:
     app = Starlette(lifespan=lifespan, routes=[
         WebRoute("/", page), WebRoute("/api/info", info), WebRoute("/api/events", stream),
         WebRoute("/api/run", start, methods=["POST"]), WebRoute("/api/saved", saved),
+        WebRoute("/api/race", race, methods=["POST"]),
         WebRoute("/api/guess-write", guess_write, methods=["POST"])])
     return app
 
 
-def serve_demo(cfg: Config, sessions_dir: str | Path, port: int = 8765) -> None:
-    """Run the demo page on localhost until interrupted."""
+def serve_demo(cfg: Config, sessions_dir: str | Path, port: int = 8765, config_path: str | Path | None = None,
+               race_train: list[str] | None = None) -> None:
+    """Run the demo page on localhost until interrupted. With ``config_path`` the page can also race two live
+    Claude Code agents, the `on` one trained on ``race_train`` (ledger globs)."""
     import uvicorn
     sessions = load_sessions(Path(sessions_dir))
     if len(sessions) < 2:
         raise SystemExit(f"need at least 2 recorded sessions in {sessions_dir}; run scripts/record_sessions.py")
     print(f"starting tool servers, then open http://127.0.0.1:{port}", flush=True)
-    uvicorn.run(build_app(Demo(cfg, sessions, Path(cfg.ledger_dir) / "demo")), host="127.0.0.1", port=port,
+    raw = Path(config_path).resolve() if config_path else None
+    train = [str(Path(g).resolve()) for g in race_train or []]
+    uvicorn.run(build_app(Demo(cfg, sessions, Path(cfg.ledger_dir) / "demo", raw, train)), host="127.0.0.1", port=port,
                 log_level="warning")
