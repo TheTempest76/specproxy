@@ -37,7 +37,8 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--model", action="append", default=None, help="SIE zero-shot model (repeatable)")
     d = sub.add_parser("demo", help="web page replaying a recorded session with and without SpecProxy, live")
     d.add_argument("-c", "--config", default="specproxy.yaml")
-    d.add_argument("--sessions", default="data/sessions", help="folder of recorded ledgers")
+    d.add_argument("--sessions", nargs="+", help="folders of recorded ledgers to replay and learn from",
+                   default=["data/sessions", "data/more", "data/varied", "data/files", "data/docs"])
     d.add_argument("--port", type=int, default=8765)
     w = sub.add_parser("watch", help="live view of the proxy: follows the newest ledger and prints guesses and hits")
     w.add_argument("-c", "--config", default="specproxy.yaml")

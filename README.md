@@ -185,6 +185,11 @@ the left, with them on the right. The page also shows the lookups behind each gu
 Live over all 15 such list-then-open sessions: 0 early calls without embeddings; with them 18 of 44 were used, and
 waiting fell from 31 s to 23 s. Seven of the 15 got no hit ([notes/17](notes/17-unseen-tools-demo.md)).
 
+**More than GitHub:** `uv run specproxy demo -c examples/specproxy.multi.yaml` adds a local files server and a library
+docs server, with recorded sessions for both. With 73 sessions and three new rules, 107 of 223 next GitHub calls are
+guessed exactly (94 before), with 100 wasted early calls instead of 138. Local files are guessed sometimes but are
+already instant; docs questions are reworded on every call and can't be guessed ([notes/18](notes/18-more-servers-more-sessions.md)).
+
 ## Results
 
 24 sessions recorded from Claude Code doing read-only GitHub and web tasks (94 calls). Each is scored by a

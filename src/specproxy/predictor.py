@@ -103,6 +103,16 @@ _JSON_KEY = re.compile(r'"([^"\\]{1,64})"\s*:\s*$')
 _JSON_END = re.compile(r"\s*[,}\]]")
 
 
+_REF = re.compile(r"(?:(?<![\w&/])#|/pull/|/issues/)(\d+)\b")  # "#123" or a link to it, in release notes and the like
+_ENTRY = re.compile(r"^\[(FILE|DIR)\] (.+?)\r?$", re.M)      # one line of a filesystem server's folder listing
+
+
+def _split_path(path: str) -> tuple[str, str, str]:
+    """(folder, separator, name) of a path with either kind of slash."""
+    m = re.match(r"(.*)([\\/])([^\\/]+)$", path)
+    return (m[1], m[2], m[3]) if m else ("", "", path)
+
+
 def find_sources(result: str, value, page_url: str = "") -> set[str]:
     """Cached ``_find_sources``: calibration asks the same question in every fold."""
     try:
@@ -119,7 +129,9 @@ def _cached_sources(result: str, value, page_url: str) -> frozenset[str]:
 def _find_sources(result: str, value, page_url: str = "") -> set[str]:
     """Where in ``result`` an argument value came from: ``json:<key>`` for a JSON field holding it,
     ``link`` for a link on the page (relative ones resolved against ``page_url``), ``url`` for a URL found in
-    plain text, ``near:<two words>`` for a number the text spells out ("a start_index of 15000").
+    plain text, ``near:<two words>`` for a number the text spells out ("a start_index of 15000"), ``ref`` for an
+    issue or pull request number in prose ("#123"), ``child:FILE`` / ``child:DIR`` for a path that is an entry of
+    the folder listed (``page_url`` is then that folder).
     Regex-based, so it also works on truncated JSON."""
     out: set[str] = set()
     tokens = {t for t in (_json_token(value), _json_token(str(value)) if isinstance(value, int) else None,
@@ -137,6 +149,12 @@ def _find_sources(result: str, value, page_url: str = "") -> set[str]:
             out.add("link")
         elif value in result:
             out.add("url")
+    if isinstance(value, str) and page_url and not out:
+        folder, sep, name = _split_path(value)
+        if sep and folder == page_url.rstrip("\\/"):
+            out |= {"child:" + kind for kind, entry in _ENTRY.findall(result) if entry == name}
+    if not out and isinstance(value, int) and not isinstance(value, bool) and str(value) in _REF.findall(result):
+        out.add("ref")
     if not out and isinstance(value, int) and not isinstance(value, bool) and value >= 10:
         for n in re.finditer(r"(?<![\w.])" + str(value) + r"\b", result):  # find the number, then look back
             m = re.search(r"([A-Za-z_]+ [A-Za-z_]+) $", result[max(0, n.start() - 60):n.start()])
@@ -181,6 +199,8 @@ def extract_values(result: str, source: str) -> list:
     """All values for ``source`` in ``result``, in document order, deduplicated."""
     if source == "url":
         found = [u.rstrip(".,:;!") for u in _URL_RE.findall(result)]  # "Contents of https://x.org/:"
+    elif source == "ref":
+        found = [int(n) for n in _REF.findall(result)]
     elif source.startswith("near:"):
         found = [int(n) for n in re.findall(re.escape(source[len("near:"):]) + r"\s+(\d+)\b", result)]
     else:
@@ -237,6 +257,7 @@ class ResultAwarePredictor:
         # (previous tool, next tool, argument) -> [times equal to its last value, times it had one]
         self._carried: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
         self._args_seen: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        self._names: Counter = Counter()  # (tool, file or folder name) -> times opened from a listing
         self._used: dict[tuple, list[int]] = {}  # kind of guess -> [later asked for, made]
 
     def train(self, sessions: list[list[Call]], calibrate: bool = True, live: list[Call] | None = None) -> None:
@@ -257,6 +278,8 @@ class ResultAwarePredictor:
                         where = (prev, nxt.tool, arg)
                         for src in self._find(calls[max(0, i - LOOKBACK):i], arg, val, seen):
                             self._sources[where][src] += 1
+                            if src[1].startswith("child:"):
+                                self._names[(nxt.tool, _split_path(val)[2])] += 1
                         last = _recent(calls[:i], arg)
                         if last is not None:
                             self._carried[where][0] += last == val
@@ -298,7 +321,8 @@ class ResultAwarePredictor:
         for c in reversed(earlier):
             if not c.result:
                 continue
-            srcs = find_sources(c.result, val, c.args.get("url", "") if isinstance(c.args.get("url"), str) else "")
+            base = c.args.get("url") or c.args.get("path")
+            srcs = find_sources(c.result, val, base if isinstance(base, str) else "")
             if not srcs and (prose := prose_source(c.result, arg, val, seen)):
                 srcs = {prose}
             if srcs:
@@ -428,18 +452,45 @@ class ResultAwarePredictor:
         example = next(a[arg] for a in seen_args if arg in a)
         used = {canonical_json(c.args) for c in history if c.tool == tool}
         out = []
-        values = self._values(origin.result or "", src, origin)
+        values = self._values(origin.result or "", src, origin, tool)
         if not values and field and field(arg):  # transferred: the new result names the value after the argument
             values = extract_values(origin.result or "", "json:" + field(arg))
         values = [_like(v, example) for v in values]
-        for rank, (key, n) in enumerate(patterns.most_common(2)):
+        ranked = [(rank, examples[key], n / len(seen_args)) for rank, (key, n) in enumerate(patterns.most_common(2))]
+        if field is None:  # this session's own habit comes first: "get, then 50 comments" for every issue
+            habits = self._habits(history, tool, arg)
+            mine = [canonical_json(h) for h, _ in habits]
+            ranked = [(f"habit{i}", h, w) for i, (h, w) in enumerate(habits)] + [
+                x for x in ranked if canonical_json(x[1]) not in mine]
+        for rank, pattern, weight in ranked:
             fresh = [(pos, a) for pos, v in enumerate(values)
-                     if canonical_json(a := {**examples[key], arg: v}) not in used]
-            out += [(a, n / len(seen_args) * 0.8 ** j, (rank, min(pos, 9))) for j, (pos, a) in enumerate(fresh[:self.per_tool])]
+                     if canonical_json(a := {**pattern, arg: v}) not in used]
+            out += [(a, weight * 0.8 ** j, (rank, min(pos, 9))) for j, (pos, a) in enumerate(fresh[:self.per_tool])]
         return out
 
-    def _values(self, result: str, src: str, origin: Call | None = None) -> list:
-        """Values for a learnt source: regex for JSON fields and URLs, ranked links, GLiNER for prose entities."""
+    @staticmethod
+    def _habits(history: list[Call], tool: str, arg: str) -> list[tuple[dict, float]]:
+        """The other arguments this session has already used with ``tool``, most used first, each with the share
+        of the items it was used on. An agent that read one issue's comments usually reads the next one's too."""
+        items: dict[str, set[str]] = defaultdict(set)
+        for c in history:
+            if c.tool == tool and arg in c.args:
+                items[canonical_json({k: v for k, v in c.args.items() if k != arg})].add(canonical_json(c.args[arg]))
+        every = set().union(*items.values()) if items else set()
+        best = sorted(items.items(), key=lambda kv: -len(kv[1]))[:3]
+        return [(json.loads(key), len(seen) / len(every)) for key, seen in best]
+
+    def _values(self, result: str, src: str, origin: Call | None = None, tool: str = "") -> list:
+        """Values for a learnt source: regex for JSON fields and URLs, ranked links, entries of a listed folder
+        (names often opened first, so README before .gitignore), GLiNER for prose entities."""
+        if src.startswith("child:"):
+            folder = origin.args.get("path") if origin else None
+            if not isinstance(folder, str):
+                return []
+            names = [n for kind, n in _ENTRY.findall(result) if kind == src[len("child:"):]]
+            sep = "\\" if "\\" in folder else "/"
+            names.sort(key=lambda n: -self._names[(tool, n)])  # stable: otherwise in listed order
+            return [folder.rstrip("\\/") + sep + n for n in names]
         if src == "link":
             url = origin.args.get("url") if origin else ""
             links = page_links(url if isinstance(url, str) else "", result)

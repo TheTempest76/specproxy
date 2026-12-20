@@ -339,3 +339,34 @@ def test_held_out_replay_scores_only_the_test_sessions():
     r = result_replay(test, k=2, train_only=train)
     assert r.calls == 2 and r.hits == 2          # one test session: both opens guessed from the list
     assert result_replay(test, k=2).hits == 0    # alone, there is nothing to learn from
+
+
+def test_pull_requests_named_in_release_notes_are_learnt():
+    """Release notes name pull requests in prose ("#123"), not in a JSON field."""
+    from specproxy.predictor import extract_values, find_sources
+    notes = '{"body": "Fixes #71 by @x in https://github.com/o/r/pull/70, colour &#39;"}'
+    assert find_sources(notes, 71) == {"ref"} and extract_values(notes, "ref") == [71, 70]
+    p = ResultAwarePredictor(2)
+    s = lambda repo, *n: [Call("latest", {"repo": repo}, f'{{"body": "Fix #{n[0]}, add #{n[1]}"}}'),
+                          Call("read_pr", {"repo": repo, "n": n[0]}, "{}")]
+    p.train([s("a", 5, 6), s("b", 7, 8), s("c", 9, 10)])
+    assert p.predict(s("d", 91, 92)[:1], 1)[0].call == Call("read_pr", {"repo": "d", "n": 91})
+
+
+def test_files_in_a_listing_are_learnt_by_name():
+    listing = "[DIR] docs\r\n[FILE] .gitignore\r\n[FILE] README.md\r\n[FILE] zeta.txt"
+    s = lambda d, sep: [Call("ls", {"path": d}, listing), Call("cat", {"path": f"{d}{sep}README.md"}, "hi")]
+    p = ResultAwarePredictor(2)
+    p.train([s("a", "/"), s("b", "/"), s("c", "/")])
+    assert p.predict([Call("ls", {"path": "C:\\x\\d"}, listing)], 1)[0].call.args == {"path": "C:\\x\\d\\README.md"}
+    assert p.predict([Call("ls", {"path": "e"}, "[FILE] other.md")], 1)[0].call.args == {"path": "e/other.md"}
+
+
+def test_habits_of_this_session_are_repeated():
+    """The agent reads 20 comments per issue, which training never saw: guess the same for the next issue."""
+    p = ResultAwarePredictor(2)
+    lst = lambda repo, *n: Call("list", {"repo": repo}, "[" + ",".join(f'{{"number": {x}}}' for x in n) + "]")
+    read = lambda repo, n, **k: Call("read", {"repo": repo, "n": n, **k}, "{}")
+    p.train([[lst(r, a, b), read(r, a), read(r, b)] for r, a, b in (("a", 11, 12), ("b", 13, 14), ("c", 15, 16))])
+    live = [lst("z", 91, 92), read("z", 91, comments=20)]
+    assert read("z", 92, comments=20) in [c.call for c in p.predict(live, 3)]

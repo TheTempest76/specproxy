@@ -1,0 +1,43 @@
+# Four kinds of server: GitHub, web pages, local files, library docs. Run from the repo root:
+#   uv run specproxy demo -c examples/specproxy.multi.yaml
+# Local files: data/samples, filled with public repos (git clone --depth 1 https://github.com/pallets/click ...).
+startup_timeout_s: 30   # npx servers take a few seconds each
+mode: off            # off: record only | shadow: predict and log, never run early | on: run guesses early
+ledger_dir: data     # git-ignored; one JSONL file per proxy run (use an absolute path for Claude Code)
+recording:
+  record_results: true     # store redacted result text; the result-aware predictor needs it
+  max_result_chars: 20000
+predictor:
+  kind: result             # ngram | result
+  train_ledgers: []        # recorded ledgers to learn from, exact paths, e.g. ["data/ledger-20261207-153419.jsonl"]
+  sie_rerank: false        # reorder guesses with the SIE reranker (sends redacted results to SIE)
+  sie_entities: false      # pull arguments out of prose results with GLiNER (sends redacted results to SIE)
+speculation:
+  max_parallel: 4
+  min_score: 0.35       # scores are calibrated: about the chance a guess is used
+  ttl_seconds: 30
+  lossless_check_rate: 0.2
+upstreams:
+  - name: github
+    # GitHub's official MCP server (annotates readOnlyHint). Needs Docker running.
+    command: docker
+    args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"]
+    env: {GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"}   # interpolated from the env, never logged
+    trusted: true
+  - name: fetch
+    command: uvx
+    args: ["mcp-server-fetch"]
+    trusted: true
+  - name: files          # official filesystem server; may only see data/samples
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "data/samples"]
+    trusted: true
+  - name: docs           # Context7: library documentation (sends the agent's questions to context7.com)
+    command: npx
+    args: ["-y", "@upstash/context7-mcp@4.9.15"]
+    trusted: true
+eligibility:
+  blocklist_patterns: ["create", "update", "delete", "merge", "push", "write", "send", "comment", "add_", "remove", "close"]
+  allowlist_tools: ["fetch"]   # mcp-server-fetch doesn't annotate readOnlyHint; fetching a URL is a read
+sie:                 # Superlinked SIE; without a key, local heuristics stand in
+  api_key: "${SIE_API_KEY}"   # set the SIE_API_KEY env var; never paste the key here

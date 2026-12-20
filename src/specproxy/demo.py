@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +24,7 @@ from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route as WebRoute
 
 from .config import Config
+from .eligibility import check_eligible
 from .ledger import Ledger, read_ledger
 from .predictor import Call, Candidate
 from .proxy import Proxy, _comparable
@@ -64,14 +66,35 @@ def load_sessions(folder: Path) -> dict[str, list[RecordedCall]]:
     return out
 
 
+def load_folders(folders: list[str | Path]) -> dict[str, list[RecordedCall]]:
+    """Sessions of several folders. The first folder keeps its plain names, the others get ``<folder>/<name>``."""
+    out: dict[str, list[RecordedCall]] = {}
+    for i, folder in enumerate(Path(f) for f in folders):
+        out |= {(f"{folder.name}/{name}" if i else name): s for name, s in load_sessions(folder).items()}
+    return out
+
+
+def _project(session: list[RecordedCall]) -> str:
+    """The folder a local-files session is about: the first one it read inside of."""
+    for c in session:
+        path = str(c.args.get("path") or "")
+        inside = re.search(r"samples[\\/]([^\\/]+)", path)
+        if inside or (path and not re.match(r"[A-Za-z]:|[\\/.]", path)):
+            return inside[1] if inside else re.split(r"[\\/]", path)[0]
+    return ""
+
+
 def title(session: list[RecordedCall]) -> str:
     """Short label for the picker: what the session is about, and its size."""
     first = session[0]
     what = {"list_issues": "Triage issues in", "list_pull_requests": "Review pull requests in",
             "list_commits": "Explain recent commits in", "get_latest_release": "Explain the latest release of",
             "search_issues": "Search issues in", "get_file_contents": "Read files in",
-            "fetch": "Read"}.get(first.tool, first.tool)
-    where = f"{first.args.get('owner', '')}/{first.args['repo']}" if first.args.get("repo") else first.args.get("url", "")
+            "fetch": "Read", "list_directory": "Look through local files in", "search_files": "Find local files in",
+            "list_allowed_directories": "Look through local files", "directory_tree": "Look through local files in",
+            "resolve-library-id": "Look up the docs of"}.get(first.tool, first.tool)
+    where = f"{first.args.get('owner', '')}/{first.args['repo']}" if first.args.get("repo") else (
+        first.args.get("url") or first.args.get("libraryName") or _project(session))
     return f"{what} {where} ({len(session)} calls)"
 
 
@@ -144,7 +167,8 @@ class Demo:
             v = on._verdict(name, {})
             tools.append({"name": name, "ok": v.ok, "reason": v.reason})
         usable = {sid: s for sid, s in self.sessions.items() if self._replayable(s)}
-        return {"sessions": [{"id": sid, "title": title(s)} for sid, s in usable.items()], "tools": tools,
+        return {"sessions": [{"id": sid, "title": title(s), "server": on.routes[s[0].tool].upstream.cfg.name}
+                             for sid, s in usable.items()], "tools": tools,
                 "upstreams": list(on.upstreams),
                 "unseen": [{"id": sid, "title": title(s), "family": f} for sid, s in usable.items()
                            if (f := family(s))] if on.cfg.predictor.sie_transfer else [],
@@ -155,9 +179,20 @@ class Demo:
         return self.out_dir / ("last-unseen.json" if unseen else "last-run.json")
 
     def _replayable(self, session: list[RecordedCall]) -> bool:
-        """Only sessions made purely of calls the gate considers read-only: the demo must not write."""
+        """Only sessions made purely of read-only calls: the demo must not write."""
+        return all(self._reads(c.tool, c.args) for c in session)
+
+    def _reads(self, tool: str, args: dict) -> bool:
+        """May the demo replay this call? Yes if it may run early. Also if only the word blocklist objects (Context7's
+        query-docs says "whenever you write code") while a trusted server marks it read-only and the classifier
+        agrees: replaying forwards a call a real agent made. It still never runs early."""
         on = self.proxies["on"]
-        return all(c.tool in on.routes and on._verdict(c.tool, c.args).ok for c in session)
+        if tool not in on.routes:
+            return False
+        route = on.routes[tool]
+        no_words = on.cfg.eligibility.model_copy(update={"blocklist_patterns": [], "allowlist_tools": []})
+        return on._verdict(tool, args).ok or check_eligible(route.tool, route.original_name, route.upstream.cfg, no_words,
+                                                            args, classifier=on.sie.classify_read_only).ok
 
     async def run(self, sid: str, unseen: bool = False) -> None:
         """Replay one session through both lanes at the same time. ``unseen``: with its tool family hidden from
@@ -318,12 +353,12 @@ def build_app(demo: Demo) -> Starlette:
     return app
 
 
-def serve_demo(cfg: Config, sessions_dir: str | Path, port: int = 8765) -> None:
+def serve_demo(cfg: Config, session_dirs: list[str], port: int = 8765) -> None:
     """Run the demo page on localhost until interrupted."""
     import uvicorn
-    sessions = load_sessions(Path(sessions_dir))
+    sessions = load_folders(session_dirs)
     if len(sessions) < 2:
-        raise SystemExit(f"need at least 2 recorded sessions in {sessions_dir}; run scripts/record_sessions.py")
+        raise SystemExit(f"need at least 2 recorded sessions in {', '.join(session_dirs)}; run scripts/record_sessions.py")
     print(f"starting tool servers, then open http://127.0.0.1:{port}", flush=True)
     uvicorn.run(build_app(Demo(cfg, sessions, Path(cfg.ledger_dir) / "demo")), host="127.0.0.1", port=port,
                 log_level="warning")

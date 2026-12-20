@@ -265,3 +265,18 @@ async def test_unseen_demo_hides_the_family_and_only_the_right_lane_has_embeddin
         assert off.cfg.mode == "off" and demo.saved_path(unseen=True).exists() and not demo.saved_path().exists()
         with pytest.raises(ValueError):
             await demo.run("c", unseen=True)
+
+
+async def test_demo_replays_a_marked_read_the_word_blocklist_trips_on_but_never_a_write(tmp_path):
+    from specproxy.demo import Demo
+    cfg = on_cfg(tmp_path)
+    cfg.eligibility.blocklist_patterns += ["search", "update"]
+    async with Demo(cfg, {}, tmp_path / "out").connected() as demo:
+        assert not demo.proxies["on"]._verdict("search", {}).ok and demo._reads("search", {"q": "x"})
+        assert not demo._reads("delete_everything", {}) and not demo._reads("update_item", {}) and not demo._reads("nope", {})
+
+
+def test_demo_sessions_from_several_folders_keep_apart(tmp_path, monkeypatch):
+    from specproxy import demo as demo_mod
+    monkeypatch.setattr(demo_mod, "load_sessions", lambda folder: {"session-00": [folder.name]})
+    assert demo_mod.load_folders(["x/sessions", "x/files"]) == {"session-00": ["sessions"], "files/session-00": ["files"]}

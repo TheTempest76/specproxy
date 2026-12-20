@@ -22,6 +22,7 @@ Read in order. Each note says what was built, why, and what to watch out for.
 | 15 | [Two live agents racing (removed)](15-live-race.md) | demo |
 | 16 | [The next web page: ranking links](16-next-web-page.md) | SIE embeddings |
 | 17 | [The demo that shows SIE working](17-unseen-tools-demo.md) | demo, SIE embeddings |
+| 18 | [More servers, more sessions](18-more-servers-more-sessions.md) | files + docs servers, predictor |
 
 Done: everything in the original roadmap (eligibility, cache, shadow mode, replay, SIE, live speculation, lossless
 check, recorded sessions, demo), then held-out sessions, calibrated scores and learning from use (13).

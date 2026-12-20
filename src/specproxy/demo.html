@@ -136,7 +136,8 @@ const lane = () => ({ calls: [], end: null, early: new Map(), hits: 0, launched:
 const now = () => (performance.now() - clock0) / 1000;
 
 function name(tool, a = {}) {
-  const bits = [a.method, a.issue_number ?? a.pullNumber ?? a.pull_number, a.path, a.tag, a.url, a.query,
+  const bits = [a.method, a.issue_number ?? a.pullNumber ?? a.pull_number,
+    a.path && a.path.split(/[\\/]/).slice(-2).join("/"), a.libraryName, a.tag, a.url, a.query,
     a.sha && String(a.sha).slice(0, 7)].filter(x => x != null);
   if (bits.length === 0 && a.repo) bits.push(a.repo);
   return tool + (bits.length ? " " + bits.join(" ") : "");
@@ -275,20 +276,23 @@ $("write").onclick = async () => {
   v.append(el("strong", "", r.launched ? "Ran early. That is a bug." : "Blocked. Nothing was sent."), el("br"),
     "The predictor guessed ", el("code", "", r.tool), ". Reason: " + r.reason + ".");
 };
+// A picker's sessions, grouped.
+function fill(picker, sessions, groupOf, label) {
+  $(picker).replaceChildren(...[...new Set(sessions.map(groupOf))].map(g => {
+    const group = el("optgroup"); group.label = label(g);
+    group.append(...sessions.filter(s => groupOf(s) === g).map(s => { const o = el("option", "", s.title); o.value = s.id; return o; }));
+    return group; }));
+}
 async function boot() {
   info = await (await fetch("/api/info")).json();
-  $("pick").replaceChildren(...info.sessions.map(s => { const o = el("option", "", s.title); o.value = s.id; return o; }));
+  fill("pick", info.sessions, s => s.server, server => server + " server");
   const want = new URLSearchParams(location.search).get("session"); $("pick").value = want || (info.sessions.some(s => s.id === "session-09") ? "session-09" : info.sessions[0].id);
   const ok = info.tools.filter(t => t.ok).length;
   $("gate").textContent = ok + " of " + info.tools.length + " tools may run early. The rest always wait for the agent.";
   $("tools").replaceChildren(...info.tools.map(t => { const d = el("div"); d.append(el("code", "", t.name), el("span", "", t.ok ? "may run early" : t.reason)); return d; }));
   $("saved").hidden = !info.saved_run; $("go").disabled = false;
   if (info.unseen.length) {
-    for (const f of new Set(info.unseen.map(s => s.family))) {
-      const g = el("optgroup"); g.label = "No " + f + " tools in training";
-      g.append(...info.unseen.filter(s => s.family === f).map(s => { const o = el("option", "", s.title); o.value = s.id; return o; }));
-      $("upick").append(g);
-    }
+    fill("upick", info.unseen, s => s.family, f => "No " + f + " tools in training");
     if (info.unseen.some(s => s.id === "session-09")) $("upick").value = "session-09";
     $("usaved").hidden = !info.saved_unseen; $("unseen").hidden = false;
   }
